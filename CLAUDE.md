@@ -148,7 +148,7 @@ commit messages; use `192.0.2.x` placeholders.
 
 ## Current state
 
-- On main, not released (2026-11-29): **missing history keys are judged per key, not per
+- v3.1.12 (2026-11-29): **missing history keys are judged per key, not per
   row.** The build wrote the rows it carried no counter to (`nft-limiter.fresh`), so a row
   unblocked after a snapshot taken while it was blocked (its row key carried by the block's
   drop counter) lost its first interval of passed traffic, and a new address in an existing
@@ -164,7 +164,10 @@ commit messages; use `192.0.2.x` placeholders.
   with busybox tools: rc 0; 109 seeded keys (31 `R` counting `dn`, 78 `A`), every one but `dn`
   live, every live non-zero `R`/`A` key seeded and no zero one. Dry snapshots there: a failing
   `nft list` left `last.vals` and `fine.log` unchanged and logged once; with no keys file the
-  snapshot still ran. Open, older than this: after a firewall reload `R|<row>|d` goes down
+  snapshot still ran. Installed the same day on all three routers (install.sh, then `reapply`):
+  rule, set and class counts unchanged, both triggers registered, the seeded file written and
+  the old fresh file gone, nothing logged. Not yet seen live: an unblock or a new device
+  counted in its first interval. Open, older than this: after a firewall reload `R|<row>|d` goes down
   and is a baseline while the tc class counters run on, so that interval's waste is about
   minus what the classes delivered (range sums understate waste; the UI clamps only the sum).
 - v3.1.11 (2026-11-28): fixes from an outside review, each checked
