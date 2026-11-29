@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Stub tc for testing nft-limiter's _tc_apply: keeps a model of the devices in
+$TC_STATE/state.json, answers the show commands in iproute2 6.18's formats (JSON
+as captured from a router), refuses what the kernel refuses (add of something
+that exists, class delete with a filter bound) and logs every write command to
+$TC_STATE/log. A class remembers when it was made (gen), what it sent and what
+it has queued, so a test can tell a kept class from a recreated one."""
+import json, os, sys
+
+ST = os.environ["TC_STATE"]
+SF = os.path.join(ST, "state.json")
+state = json.load(open(SF)) if os.path.exists(SF) else {"devs": {}, "gen": 0, "dropped": 0}
+
+
+def dev(name):
+    return state["devs"].setdefault(name, {"root": False, "clsact": False, "classes": {}, "ifbf": {}, "egress": {}})
+
+
+def save():
+    json.dump(state, open(SF, "w"), indent=1, sort_keys=True)
+
+
+def fail(msg, rc=2):
+    sys.stderr.write(msg + "\n")
+    sys.exit(rc)
+
+
+def arg(a, key):
+    return a[a.index(key) + 1] if key in a else None
+
+
+def tag_of(handle):
+    return int(handle.split("/")[0], 16) >> 24
+
+
+def rate_txt(kbit):
+    return "%dMbit" % (kbit // 1000) if kbit % 1000 == 0 else "%dKbit" % kbit
+
+
+argv = sys.argv[1:]
+flags = [a for a in argv if a in ("-j", "-s")]
+a = [x for x in argv if x not in ("-j", "-s")]
+js = "-j" in flags
+obj, verb = a[0], a[1]
+
+# Test hook, not a tc command: tc __traffic <dev> <classid hex> <bytes> <pkts> <backlog>
+if obj == "__traffic":
+    c = dev(a[1])["classes"][a[2]]
+    c["bytes"] += int(a[3]); c["pkts"] += int(a[4]); c["backlog"] = int(a[5])
+    save(); sys.exit(0)
+if obj == "__dead":      # the redirect target of <dev>'s filters went away
+    for t in dev(a[1])["egress"]:
+        dev(a[1])["egress"][t] = "*"
+    save(); sys.exit(0)
+if obj == "__wipe":      # <dev> was restarted: no clsact, no filters
+    state["devs"].pop(a[1], None)
+    save(); sys.exit(0)
+
+d = dev(arg(a, "dev"))
+
+if verb == "show":
+    if obj == "qdisc":
+        if d["root"]:
+            print("qdisc htb 1: root refcnt 2 r2q 10 default 0 direct_packets_stat 0 direct_qlen 32")
+            for h, c in d["classes"].items():
+                if c["leaf"]:
+                    print("qdisc fq_codel %s: parent 1:%s limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 4Mb ecn drop_batch 64 " % (c["leaf"], h))
+        else:
+            print("qdisc noqueue 0: root refcnt 2 ")
+        if d["clsact"]:
+            print("qdisc clsact ffff: parent ffff:fff1 ")
+    elif obj == "class":
+        if js:
+            out = []
+            for h, c in d["classes"].items():
+                o = {"class": "htb", "handle": "1:" + h, "root": True}
+                if c["leaf"]:
+                    o["leaf"] = "0x" + c["leaf"]
+                o.update({"prio": 0, "rate": c["kbit"] * 125, "ceil": c["kbit"] * 125, "burst": 1600, "cburst": 1600})
+                out.append(o)
+            for h, c in d["classes"].items():
+                if c["leaf"] and c["pkts"]:
+                    out.append({"class": "fq_codel", "handle": c["leaf"] + ":2a2", "parent": c["leaf"] + ":"})
+            print(json.dumps(out, separators=(",", ":")))
+        else:
+            for h, c in d["classes"].items():
+                # the text output's leaf is printed wrong on 32-bit targets; the engine must not read it
+                print("class htb 1:%s root leaf 6f: prio 0 rate %s ceil %s burst 1600b cburst 1600b " % (h, rate_txt(c["kbit"]), rate_txt(c["kbit"])))
+                if "-s" in flags:
+                    print(" Sent %d bytes %d pkt (dropped 0, overlimits 0 requeues 0) " % (c["bytes"], c["pkts"]))
+                    print(" backlog 0b %dp requeues 0" % c["backlog"])
+                    print(" lended: 0 borrowed: 0 giants: 0\n tokens: 23437 ctokens: 23437\n")
+    elif obj == "filter":
+        if not js:
+            fail("stub: text filter show is not modelled (the engine reads JSON)")
+        if "egress" in a:
+            if not d["clsact"]:
+                fail("Error: Cannot find specified qdisc on specified device.")
+            out = [{"protocol": "all", "pref": 49, "kind": "fw", "chain": 0}] if d["egress"] else []
+            for i, (t, to) in enumerate(sorted(d["egress"].items(), key=lambda kv: int(kv[0]))):
+                out.append({"protocol": "all", "pref": 49, "kind": "fw", "chain": 0, "options": {
+                    "fw": {"mark": "0x%x" % (int(t) << 24), "mask": "0xff000000"},
+                    "actions": [{"order": 1, "kind": "mirred", "mirred_action": "redirect", "direction": "egress", "to_dev": to,
+                                 "control_action": {"type": "stolen"}, "index": 11 + i, "ref": 1, "bind": 1}]}})
+        else:
+            out = [{"protocol": "all", "pref": 1, "kind": "fw", "chain": 0}] if d["ifbf"] else []
+            for i, (t, cid) in enumerate(sorted(d["ifbf"].items(), key=lambda kv: int(kv[0]))):
+                out.append({"protocol": "all", "pref": 1, "kind": "fw", "chain": 0, "options": {
+                    "fw": {"mark": "0x%x" % (int(t) << 24), "mask": "0xff000000"}, "classid": cid,
+                    "actions": [{"order": 1, "kind": "skbedit", "mark": 0, "mask": "ff000000",
+                                 "control_action": {"type": "pipe"}, "index": 1 + i, "ref": 1, "bind": 1}]}})
+        print(json.dumps(out, separators=(",", ":")))
+    sys.exit(0)
+
+# Everything below changes the model: log it first.
+open(os.path.join(ST, "log"), "a").write("tc " + " ".join(argv) + "\n")
+
+
+def drop_class(h):
+    c = d["classes"].pop(h)
+    state["dropped"] += c["backlog"]
+
+
+if obj == "qdisc":
+    if verb == "del" and "root" in a:
+        if not d["root"]:
+            fail("Error: Cannot delete qdisc with handle of zero.")
+        for h in list(d["classes"]):
+            drop_class(h)
+        d["root"] = False; d["ifbf"] = {}
+    elif verb == "add" and "root" in a:
+        if d["root"]:
+            fail("Error: Exclusivity flag on, cannot modify.")
+        d["root"] = True
+    elif "clsact" in a:
+        if d["clsact"]:
+            fail("Error: Exclusivity flag on, cannot modify.")
+        d["clsact"] = True
+    elif arg(a, "parent"):
+        h = arg(a, "parent").split(":")[1]
+        handle = arg(a, "handle").rstrip(":")
+        if h not in d["classes"]:
+            fail("Error: Failed to find specified qdisc.")
+        if handle == "1" or any(c["leaf"] == handle for k, c in d["classes"].items() if k != h):
+            fail("Error: Cannot move an existing qdisc to a different parent.")
+        c = d["classes"][h]
+        if c["leaf"] and verb == "add":
+            fail("Error: NLM_F_REPLACE needed to override.")
+        if c["leaf"] != handle:          # a new leaf: what the old one held is gone
+            state["dropped"] += c["backlog"]; c["backlog"] = 0
+        c["leaf"] = handle
+    else:
+        fail("stub: unknown qdisc command: " + " ".join(a))
+elif obj == "class":
+    h = arg(a, "classid").split(":")[1]
+    if not d["root"]:
+        fail("Error: Qdisc not classful.")
+    if verb == "del":
+        if h not in d["classes"]:
+            fail("RTNETLINK answers: No such file or directory")
+        if any(cid == "1:" + h for cid in d["ifbf"].values()):
+            fail("Error: HTB class in use.")
+        drop_class(h)
+    else:
+        kbit = int(arg(a, "rate").replace("kbit", ""))
+        if kbit <= 0:
+            fail("Error: htb: class rate must be above zero.")   # wording not checked
+        if h in d["classes"]:
+            if verb == "add":
+                fail("RTNETLINK answers: File exists")
+            d["classes"][h]["kbit"] = kbit
+        else:
+            if verb == "change":
+                fail("RTNETLINK answers: No such file or directory")
+            state["gen"] += 1
+            d["classes"][h] = {"kbit": kbit, "leaf": None, "bytes": 0, "pkts": 0, "backlog": 0, "gen": state["gen"]}
+elif obj == "filter":
+    handle = arg(a, "handle")
+    if "egress" in a:
+        if not d["clsact"]:
+            fail("Error: Cannot find specified qdisc on specified device.")
+        table, val = d["egress"], arg(a[a.index("redirect"):], "dev") if "redirect" in a else None
+    else:
+        if not d["root"]:
+            fail("Error: Cannot find specified qdisc on specified device.")
+        table, val = d["ifbf"], arg(a, "classid")
+    if verb == "del":
+        if handle is None:
+            if not table:
+                fail("Error: Filter with specified priority/protocol not found.")
+            table.clear()
+        else:
+            t = str(tag_of(handle))
+            if t not in table:
+                fail("Error: Specified filter handle not found.")
+            del table[t]
+    else:
+        t = str(tag_of(handle))
+        if t in table and verb == "add":
+            fail("RTNETLINK answers: File exists")
+        table[t] = val
+else:
+    fail("stub: unknown command: " + " ".join(a))
+save()

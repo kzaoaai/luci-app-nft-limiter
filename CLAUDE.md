@@ -47,6 +47,13 @@ commit messages; use `192.0.2.x` placeholders.
   the engine against a router's live config: copy `nft-limiter` with `nft -f` → `nft -c -f`,
   `/var/run/nft-limiter.` → `/tmp/…`, the tc calls stubbed, and run `build_chain`
   (UCI_CONFIG_DIR + `uci -c` for a scratch config).
+- Shaper test, no router needed: `dash tests/tc-stub/run.sh` (python3 for the stub). It cuts
+  `_AWK_TC` to the end of `_tc_apply` out of the engine and runs `_tc_apply`, `_tc_prune`
+  and `_tc_attach` against `tests/tc-stub/bin/tc`, a stub that models the tree and logs each
+  write. Nine cases, each checked for its number of writes and for the next snapshot's `S`
+  delta per row; a change to what a rebuild writes means new numbers in `run.sh`. The stub
+  answers in iproute2 6.18's JSON; it does not have the 32-bit text-output fault. `tests/` is
+  not packaged (luci.mk installs `root/`, `htdocs/`, `luasrc/`, `po/`; read, not built).
 - **A test on the maintainer's routers is not a stock test unless busybox's tools are
   forced.** Those routers have gawk and GNU sed as `awk` and `sed`; a stock install has
   busybox's. Put `awk() { busybox awk "$@"; }` and `sed() { busybox sed "$@"; }` at the top
