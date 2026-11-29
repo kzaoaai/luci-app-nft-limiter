@@ -804,12 +804,83 @@ _list_objects() {
 # -----------------------------------------------------------------------
 # Shaping (tc). _lan_devs lists the LAN-side devices downloads leave by:
 # every static-address interface without a default gateway that is not a
-# rate-limited (WAN/tunnel) interface. _tc_apply builds the IFB device's
-# HTB tree from $TAGS_FILE and attaches the redirect filters; _tc_attach
-# (re)attaches only the filters, for an interface that came back up;
+# rate-limited (WAN/tunnel) interface. _tc_apply brings the IFB device's
+# HTB tree and the redirect filters up to the new tags, in place; _tc_prune
+# removes what no tag uses any more, once the new rules are in; _tc_attach
+# adds only the redirect filters, for an interface that came back up;
 # _tc_teardown removes everything (police mode, stop). Needs kmod-ifb,
 # kmod-sched-core (htb, fw, mirred, skbedit, clsact) and tc.
+#
+# A rebuild never deletes what stays in use. Up to v3.1.12 it deleted the
+# root qdisc and every redirect filter and added them again, so shaped
+# downloads ran unshaped meanwhile and the packets queued in the classes
+# were dropped. Now the live tree is read and only what differs is written,
+# and every write is a "replace" (create, or change in place), so a wrong
+# reading costs a needless command, never a missing class.
+#
+# The tree is read as JSON (tc -j): on 32-bit targets tc's text output
+# prints its hex fields wrong (iproute2 6.18 on MIPS shows a fw filter as
+# "handle 0x7fe69ab0/0x30" and every class as "leaf 6f:"), the JSON is
+# right. _AWK_TC: jv() gives the value of the first "key" in a piece of
+# that JSON, hx() a hex number (busybox awk has no strtonum).
 # -----------------------------------------------------------------------
+_AWK_TC='function hx(s,  i, n, c) { n = 0; s = tolower(s); sub(/^0x/, "", s); if (s == "") return -1
+        for (i = 1; i <= length(s); i++) { c = index("0123456789abcdef", substr(s, i, 1)); if (!c) return -1; n = n * 16 + c - 1 }
+        return n }
+    function jv(s, key,  r) { if (!match(s, "\"" key "\":\"?[^\",}]*")) return ""
+        r = substr(s, RSTART, RLENGTH); sub(/^"[^"]*":"?/, "", r); return r }'
+
+# _tc_fw_tags <prio> <device or ""> <tc filter show arguments> -- the tags
+#   of the fw filters there, one per line; with a device, only those whose
+#   action redirects to it (a filter outlives the device it pointed at,
+#   and then drops what it matches).
+_tc_fw_tags() {
+    local prio="$1" to="$2"; shift 2
+    tc -j filter show "$@" 2>/dev/null | awk -v prio="$prio" -v to="$to" "$_AWK_TC"'
+        { n = split($0, o, /\{"protocol":/)
+          for (i = 2; i <= n; i++) {
+              if (jv(o[i], "pref") != prio "" || jv(o[i], "kind") != "fw") continue
+              if (to != "" && jv(o[i], "to_dev") != to) continue
+              t = hx(jv(o[i], "mark")); if (t >= 16777216) print int(t / 16777216) } }'
+}
+
+# _tc_classes -- the shaper's classes, "<tag> <rate> <ceil> <leaf>" each:
+#   the rates in bytes per second, leaf 1 when the class has its fq_codel.
+_tc_classes() {
+    tc -j class show dev "$SHAPE_DEV" 2>/dev/null | awk "$_AWK_TC"'
+        { n = split($0, o, /\{"class":/)
+          for (i = 2; i <= n; i++) {
+              h = jv(o[i], "handle")
+              if (index(o[i], "\"htb\"") != 1 || h !~ /^1:./) continue
+              t = hx(substr(h, 3)); if (t < 1) continue
+              print t, jv(o[i], "rate"), jv(o[i], "ceil"), (jv(o[i], "leaf") != "") } }'
+}
+
+# _tc_plan <new tags file> -- what the shaper lacks for those tags, one
+#   "<class|leaf|filter> <tag> <kbit>" line each; nothing when it has all.
+_tc_plan() {
+    local ft
+    ft=" $(echo $(_tc_fw_tags 1 "" dev "$SHAPE_DEV" parent 1:)) "
+    _tc_classes | awk -v tf="$1" -v ft="$ft" '
+        { have[$1] = 1; rate[$1] = $2; ceil[$1] = $3; leaf[$1] = $4 }
+        END { while ((getline l < tf) > 0) { split(l, a, " "); t = a[1] + 0; b = a[2] * 125
+                  if (!have[t] || rate[t] + 0 != b || ceil[t] + 0 != b) print "class", a[1], a[2]
+                  if (!leaf[t]) print "leaf", a[1], a[2]
+                  if (!index(ft, " " t " ")) print "filter", a[1], a[2] } }'
+}
+
+# _tc_values -- "S|<row key>|d<TAB>bytes": what each row's classes have
+#   delivered, by the tags in $TAGS_FILE.
+_tc_values() {
+    tc -s class show dev "$SHAPE_DEV" 2>/dev/null | awk -v tf="$TAGS_FILE" '
+        BEGIN { while ((getline l < tf) > 0) { split(l, a, " "); key[sprintf("1:%x", a[1])] = a[3] } }
+        $1 == "class" { cls = $3 }
+        # Minus the 14-byte Ethernet header each packet carries at the
+        # LAN egress, so it compares with the IP bytes nft counted.
+        $1 == "Sent" && (cls in key) { V["S|" key[cls] "|d"] += $2 - 14 * $4 }
+        END { for (k in V) print k "\t" V[k] }'
+}
+
 _lan_devs() {
     local i st dev wan
     wan=" $(uci -q get "${NAME}.@${NAME}[0].iface") "
@@ -823,16 +894,48 @@ _lan_devs() {
     done | sort -u
 }
 
+# The LAN-side devices are listed once per run (_tc_lans): the list takes
+# an ifstatus call per interface, and a rebuild needs it twice.
 _tc_attach() {
-    local dev tag
-    [ -s "$TAGS_FILE" ] || return 0
-    for dev in $(_lan_devs); do
-        tc qdisc add dev "$dev" clsact 2>/dev/null
-        tc filter del dev "$dev" egress prio 49 2>/dev/null
-        for tag in $(awk '{ print $1 }' "$TAGS_FILE"); do
-            tc filter add dev "$dev" egress prio 49 handle "$(printf '0x%02x000000/%s' "$tag" "$TAG_MASK")" \
+    local dev tag tags have hook
+    tags=$(awk '{ print $1 }' "$TAGS_FILE" 2>/dev/null)
+    [ -n "$tags" ] || return 0
+    [ -n "${_tc_lans+x}" ] || _tc_lans=$(_lan_devs)
+    for dev in $_tc_lans; do
+        have=" $(echo $(_tc_fw_tags 49 "$SHAPE_DEV" dev "$dev" egress)) "
+        hook=""
+        for tag in $tags; do
+            case "$have" in *" $tag "*) continue ;; esac
+            [ -n "$hook" ] || { tc qdisc add dev "$dev" clsact 2>/dev/null; hook=1; }
+            tc filter replace dev "$dev" egress prio 49 handle "$(printf '0x%02x000000/%s' "$tag" "$TAG_MASK")" \
                 fw action mirred egress redirect dev "$SHAPE_DEV" 2>/dev/null
         done
+    done
+}
+
+# _tc_prune -- remove the redirect filters, shaper filters and classes of
+#   the tags that are not in $TAGS_FILE. Called once the new rules are in:
+#   until then the old rules still tag packets for them, and a tagged
+#   packet that finds no class passes unshaped. A class goes after its
+#   filter (HTB keeps a class a filter points at); its queue goes with it.
+_tc_prune() {
+    local dev tag want
+    command -v tc >/dev/null || return 0
+    want=" $(echo $(awk '{ print $1 }' "$TAGS_FILE" 2>/dev/null)) "
+    [ -n "${_tc_lans+x}" ] || _tc_lans=$(_lan_devs)
+    for dev in $_tc_lans; do
+        for tag in $(_tc_fw_tags 49 "" dev "$dev" egress); do
+            case "$want" in *" $tag "*) continue ;; esac
+            tc filter del dev "$dev" egress prio 49 handle "$(printf '0x%02x000000/%s' "$tag" "$TAG_MASK")" fw 2>/dev/null
+        done
+    done
+    for tag in $(_tc_fw_tags 1 "" dev "$SHAPE_DEV" parent 1:); do
+        case "$want" in *" $tag "*) continue ;; esac
+        tc filter del dev "$SHAPE_DEV" parent 1: prio 1 handle "$(printf '0x%02x000000/%s' "$tag" "$TAG_MASK")" fw 2>/dev/null
+    done
+    for tag in $(_tc_classes | awk '{ print $1 }'); do
+        case "$want" in *" $tag "*) continue ;; esac
+        tc class del dev "$SHAPE_DEV" classid "1:$(printf '%x' "$tag")" 2>/dev/null
     done
 }
 
@@ -846,36 +949,56 @@ _tc_teardown() {
 # _tc_apply <new tags file> -- returns 1 when shaping is unavailable
 #   (no IFB support or no tc), so the caller can fall back to policing.
 _tc_apply() {
-    local tag kbit hex
+    local op tag kbit hex vals
     command -v tc >/dev/null || return 1
     ip link show "$SHAPE_DEV" >/dev/null 2>&1 || {
         modprobe ifb 2>/dev/null
         ip link add "$SHAPE_DEV" type ifb 2>/dev/null || return 1
     }
     ip link set "$SHAPE_DEV" up
-    tc qdisc del dev "$SHAPE_DEV" root 2>/dev/null
-    tc qdisc add dev "$SHAPE_DEV" root handle 1: htb default 0 || return 1
-    while read -r tag kbit _; do
+    # The root goes up only where there is none (a new device).
+    tc qdisc show dev "$SHAPE_DEV" 2>/dev/null | grep -q '^qdisc htb 1: root' || {
+        tc qdisc del dev "$SHAPE_DEV" root 2>/dev/null
+        tc qdisc add dev "$SHAPE_DEV" root handle 1: htb default 0 || return 1
+    }
+    # A class that exists keeps its queue and its counters: "replace"
+    # changes its rate in place. Classes no tag uses go in _tc_prune.
+    _tc_plan "$1" | while read -r op tag kbit; do
         hex=$(printf '%x' "$tag")
-        tc class add dev "$SHAPE_DEV" parent 1: classid "1:$hex" htb rate "${kbit}kbit" ceil "${kbit}kbit" quantum 1514 \
-            || logger -t nft-limiter "tc refused class 1:$hex (${kbit}kbit); its row runs unshaped"
-        # The leaf's handle is the tag + 0x100 (101: to 1ff:). A handle is
-        # one of a kind on the device, and tag 1's own number would be the
-        # root's "1:", which tc refuses ("Cannot move an existing qdisc to
-        # a different parent"), leaving rule 0's class on HTB's plain queue.
-        tc qdisc add dev "$SHAPE_DEV" parent "1:$hex" handle "$(printf '%x' $(( tag + 256 ))):" fq_codel
-        # Classify by tag, then clear the tag: the shaped packet goes back
-        # out its LAN device, and LAN bridges whose port is a VLAN on
-        # another LAN bridge (guest, IoT, ... on br-lan) would otherwise
-        # send it through the shaper a second time.
-        tc filter add dev "$SHAPE_DEV" parent 1: prio 1 handle "$(printf '0x%02x000000/%s' "$tag" "$TAG_MASK")" fw classid "1:$hex" \
-            action skbedit mark 0x0/"$TAG_MASK"
-    done < "$1"
+        case "$op" in
+            class)
+                tc class replace dev "$SHAPE_DEV" parent 1: classid "1:$hex" htb rate "${kbit}kbit" ceil "${kbit}kbit" quantum 1514 \
+                    || logger -t nft-limiter "tc refused class 1:$hex (${kbit}kbit); its row runs unshaped" ;;
+            # The leaf's handle is the tag + 0x100 (101: to 1ff:). A handle is
+            # one of a kind on the device, and tag 1's own number would be the
+            # root's "1:", which tc refuses ("Cannot move an existing qdisc to
+            # a different parent"), leaving rule 0's class on HTB's plain queue.
+            leaf)
+                tc qdisc replace dev "$SHAPE_DEV" parent "1:$hex" handle "$(printf '%x' $(( tag + 256 ))):" fq_codel ;;
+            # Classify by tag, then clear the tag: the shaped packet goes back
+            # out its LAN device, and LAN bridges whose port is a VLAN on
+            # another LAN bridge (guest, IoT, ... on br-lan) would otherwise
+            # send it through the shaper a second time.
+            filter)
+                tc filter replace dev "$SHAPE_DEV" parent 1: prio 1 handle "$(printf '0x%02x000000/%s' "$tag" "$TAG_MASK")" fw classid "1:$hex" \
+                    action skbedit mark 0x0/"$TAG_MASK" ;;
+        esac
+    done
     mv "$1" "$TAGS_FILE"
     _tc_attach
-    # The classes were recreated, so their delivery counters restart at 0:
-    # forget their last values so the next snapshot counts from zero.
-    [ -f "$HIST_DIR/last.vals" ] && sed -i '/^S|/d' "$HIST_DIR/last.vals"
+    # The classes keep counting over a rebuild, while a tag can pass to
+    # another row (a rule deleted or moved above it) and a new class starts
+    # at 0. So the last values of the S keys are read again here, by the new
+    # tags: the next snapshot then counts each row from this point, as it
+    # did when every class was made anew. If they cannot be read they stay
+    # as they are, which is right wherever a tag kept its row.
+    if [ -f "$HIST_DIR/last.vals" ]; then
+        vals=$(_tc_values)
+        if [ -n "$vals" ] || [ ! -s "$TAGS_FILE" ]; then
+            { sed '/^S|/d' "$HIST_DIR/last.vals"; [ -z "$vals" ] || printf '%s\n' "$vals"; } > "$HIST_DIR/last.vals.new" \
+                && mv "$HIST_DIR/last.vals.new" "$HIST_DIR/last.vals"
+        fi
+    fi
     return 0
 }
 
@@ -1028,6 +1151,9 @@ build_chain() {
         _tc_teardown
     fi
     nft -f "$NFT_FILE" || return 1
+    # Now that no rule tags for them, the classes and filters left over
+    # from tags the new rules do not use.
+    [ "$_shape" = 1 ] && _tc_prune
     mv "${FW4_BODY}.new" "$FW4_BODY"
     mv "${KEYS_FILE}.new" "$KEYS_FILE"
     if [ -f "${SEED_FILE}.new" ]; then mv "${SEED_FILE}.new" "$SEED_FILE"; else rm -f "$SEED_FILE"; fi
@@ -1156,15 +1282,7 @@ _collect_values() {
                 s = substr(s, RSTART + RLENGTH) } }
         /^[ \t]*}/ { k = "" }'
     # Shape mode: bytes each row's classes delivered (S|<row key>|d).
-    if [ -s "$TAGS_FILE" ]; then
-        tc -s class show dev "$SHAPE_DEV" 2>/dev/null | awk -v tf="$TAGS_FILE" '
-            BEGIN { while ((getline l < tf) > 0) { split(l, a, " "); key[sprintf("1:%x", a[1])] = a[3] } }
-            $1 == "class" { cls = $3 }
-            # Minus the 14-byte Ethernet header each packet carries at the
-            # LAN egress, so it compares with the IP bytes nft counted.
-            $1 == "Sent" && (cls in key) { V["S|" key[cls] "|d"] += $2 - 14 * $4 }
-            END { for (k in V) print k "\t" V[k] }'
-    fi
+    if [ -s "$TAGS_FILE" ]; then _tc_values; fi
     local ifs
     ifs=$(uci -q get "${NAME}.@${NAME}[0].iface")
     [ -n "$ifs" ] && ubus call network.interface dump 2>/dev/null \
@@ -1245,8 +1363,9 @@ _delta_line() {
         # comes back with its whole total, and a firewall reload re-reads the
         # include file, winding every counter back to its value at the last
         # rebuild. Either way the next delta would be the whole total.
-        # S| keys are the exception: _tc_apply drops them on purpose when it
-        # recreates the classes, whose counters really do start at 0. So is
+        # S| keys are the exception: _tc_apply writes their last values
+        # itself at each rebuild, and a class that is new to the snapshot
+        # (a start, when the tree is made) really did start at 0. So is
         # a missing R or A key the last build did not seed (SEED_FILE): its
         # counter began at zero, at the build (a new row or address, a row
         # unblocked, every row after a start) or at a firewall reload since.

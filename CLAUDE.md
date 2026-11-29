@@ -133,6 +133,28 @@ commit messages; use `192.0.2.x` placeholders.
 - **A class's fq_codel leaf has the handle tag + 0x100** (`101:` to `1ff:`), never the tag's
   own number: a handle is one of a kind on the device, and tag 1 (rule 0) would ask for the
   root HTB's `1:`. Nothing reads the leaf handles; the classes stay `1:<hex tag>`.
+- **A rebuild changes the shaper in place and never deletes what stays in use** (after
+  v3.1.12). `_tc_apply` reads the live tree and writes only what the new tags lack, and
+  every write is a `replace` (create, or change in place), so a misread tree costs a needless
+  command, never a missing class. What no tag uses any more goes in `_tc_prune`, after
+  `nft -f`: until the new rules are in, the old ones still tag for it, and a tagged packet
+  that finds no class passes unshaped. A tag can pass to another row at a rebuild (a rule
+  deleted or moved above shifts every index) while its class counts on, so `_tc_apply` writes
+  the `S|` lines of `last.vals` again from the live counters, by the new tags. `_tc_attach`
+  counts a redirect filter as there only if its `to_dev` is the shaper: a filter outlives the
+  device it pointed at and then swallows what it matches. Read in kernel 6.12
+  (`htb_change_class` only sets rate, ceil, quantum and buffers on a class that exists;
+  `fw_change` swaps a filter under RCU; `htb_delete` refuses a class a filter points at;
+  `mirred_device_event` leaves the action with no device and `tcf_mirred_act` then returns
+  its own verdict, stolen for a redirect). Seen with the real tc on scratch devices (an
+  MT7621, 6.12): a class kept its counter and its queue over a rebuild and over a change of
+  its own rate, and a filter whose device was deleted reads `"to_dev":"*"`. Read only: that
+  such a filter swallows packets, and that a filter replace leaves no gap.
+- **Read tc's state as JSON, never its hex fields as text.** On a 32-bit target iproute2
+  6.18's text output prints them wrong: an MT7621 shows every fw filter as
+  `handle 0x7fe69ab0/0x30` (another number at each call) and every class as `leaf 6f:`.
+  `tc -j` is right there, and both are right on aarch64. Class ids, rates, qdisc handles and
+  the `Sent` lines are right in the text on both (`_tc_values` reads them).
 - **An unnamed uci section's name is a position.** uci names it `cfg`, its place among all
   the package's sections (two hex digits, from 01) and a hash of its type alone, so every
   rule is `cfgNN0f15`: the parser names it at its `config` line, before any option is read
@@ -148,6 +170,49 @@ commit messages; use `192.0.2.x` placeholders.
 
 ## Current state
 
+- Committed 2026-11-29 after v3.1.12, not released, not installed on any router: **a rebuild no
+  longer takes the shaper down.** Up to v3.1.12 `_tc_apply` deleted the IFB root qdisc and
+  added every class again, and `_tc_attach` deleted and re-added every redirect filter on
+  every LAN device, at every rebuild (`tcsync` did the second at every LAN ifup). Shaped
+  downloads ran unshaped meanwhile (about 0.1 s on a Filogic router, 0.5 s on an MT7621 with
+  9 classes; estimated from the time of read-only tc calls, not measured) and the packets
+  queued in the classes were dropped. Blocks were not affected. Now see the two invariants
+  on the shaper. Also new: with no shaped row left the redirect filters are removed (they
+  stayed, pointing at an empty shaper).
+  Tested: the engine's own functions, cut out and run under dash and macOS awk against a
+  stub `tc` that keeps a model of the tree (queues, counters, the refusals of `add` on what
+  exists and of a class delete with a filter bound), four classes and two LAN devices.
+  Writes per rebuild, v3.1.12 then the fix: unchanged tags 26 (root delete, 20 queued
+  packets lost) and 0; one rate changed 26 and 1; a class added 31 and 7 (three on the
+  shaper, the hook and a filter per LAN device); a class removed 26 and 4, all four after
+  the rules load; a first start 27 and 25. With the first rule deleted (every tag moves a
+  row) the fix changes two rates and removes one class, and the next snapshot's `S` delta
+  of every row is exactly the traffic since, as in the other cases. The same functions
+  write-free on an MT7621 (mips) and a Filogic router (aarch64), each with gawk, GNU sed and
+  GNU grep and again with busybox's forced, `tc` a shell function that answers `show` from
+  the stub's output and prints the rest: identical to macOS for the five cases, and with
+  unreadable `show` output every command is issued, each a `replace`. Read-only against
+  both routers' live trees (9 and 5 classes, two LAN devices each, real `tc ... show` only):
+  nothing to write, nothing to attach or prune, class and redirect tags equal the tags file;
+  all of a rebuild's reads take about 1 s on the MT7621 (the LAN device list included) and
+  0.15 s on the Filogic one. `dash -n`, and `sh -n` on both.
+  With the real tc, on two scratch IFB devices on the MT7621 (6.12.112, tc-tiny 6.18, its
+  gawk), pings tagged into a 2 kbit class so that it holds a queue: the same tags again
+  wrote nothing and the class kept its counter and its 10 queued packets; a change of that
+  class's own rate, and of another's, was two `class replace` and it kept counter and queue
+  (22 packets by then); a class added was 5 commands, one removed 3, and class and filters
+  were gone; v3.1.12's `_tc_apply` on that tree wrote 20 commands with the root delete and
+  left the class at 0 bytes with nothing queued (4326 B and 33 packets before). With the
+  shaper device deleted the redirect filters read `"to_dev":"*"`, counted as missing, and
+  the next rebuild replaced each on its existing handle. All 21 checks passed.
+  One real rebuild on the MT7621 the same day, the patched engine run once from `/tmp`
+  (`start`; not installed, the router still has v3.1.12): exit 0 in 14 s, the nine classes
+  kept counting through it (the busiest from 15569914246 to 15571223731 B, where v3.1.12
+  restarts each at 0), every redirect and shaper filter still showed the install time of the
+  rebuild 14 hours before, so none was written, and the `S|` lines of `last.vals` were
+  rewritten to values between the counters read before and after.
+  Not yet done: the patch installed on a router, a rebuild that changes the tags there, and
+  the history after one.
 - v3.1.12 (2026-11-29): **missing history keys are judged per key, not per
   row.** The build wrote the rows it carried no counter to (`nft-limiter.fresh`), so a row
   unblocked after a snapshot taken while it was blocked (its row key carried by the block's
@@ -304,12 +369,8 @@ commit messages; use `192.0.2.x` placeholders.
   lowered quota with the real build. A quota lowered below its use and raised again in the
   same period counts on from the lower figure: the rebuild knows no more than the kernel
   reports, and that is at most the quota.
-- Open, found the same day, not fixed:
-  - `_tc_apply` deletes the IFB root qdisc and adds the classes again at every rebuild, so
-    shaped downloads run unshaped meanwhile (about 0.1 s on a Filogic router, 0.5 s on an
-    MT7621 with 9 classes; estimated from the time of read-only tc calls, not measured), and
-    the packets queued in the old classes are dropped. Blocks are not affected. Fix: leave
-    the tree alone when the new tags file equals the old one, else change classes in place.
+  Found the same day: `_tc_apply` rebuilt the whole shaper at every rebuild (fixed after
+  v3.1.12, the first entry above).
 
 - v3.1.7 (2026-11-12): **quota-only rules** (UCI `quota_only`, LuCI "Quota Only" in the Edit dialog).
   A rule with no block and no speeds normally exempts its targets from everything after it (its
