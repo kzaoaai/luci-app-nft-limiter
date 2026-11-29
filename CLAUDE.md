@@ -227,7 +227,10 @@ commit messages; use `192.0.2.x` placeholders.
   3.1.13-r1, 39 s): the nine classes kept counting through the package upgrade and its
   `start`, and no filter was written. Its post-upgrade `uci commit` saved another
   package's staged options, as the install note above says it does.
-  Not yet done: a class added or removed on a live router, and an install on the other two.
+  Then onto the two Filogic routers, whose shapers v3.1.12 had built (14 and 16 s): their
+  classes (5 and 15) kept counting and no filter was written, so the new engine's first
+  rebuild leaves an old tree as it is. All three routers run v3.1.13.
+  Not yet done: a class added or removed on a live router.
 - v3.1.12 (2026-11-29): **missing history keys are judged per key, not per
   row.** The build wrote the rows it carried no counter to (`nft-limiter.fresh`), so a row
   unblocked after a snapshot taken while it was blocked (its row key carried by the block's
