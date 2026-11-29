@@ -182,8 +182,24 @@ commit messages; use `192.0.2.x` placeholders.
   left in place), `on` registered both triggers again. A temporary static host at a free
   pool address entered `nftlim_res` 17 s after `uci commit dhcp; reload_config` (folded with
   a neighbour into a /31, so a check must use `nft get element`, not the listing) and left it
-  10 s after the host was deleted; v3.1.10 would have kept it. Not yet run: LuCI's
-  `quota_rate` check in a browser, and a stock install with busybox's own tools throughout.
+  10 s after the host was deleted; v3.1.10 would have kept it. Installed the same day on all
+  three routers (one MT7621, two Filogic): counts unchanged by the upgrade and a `reapply`,
+  both triggers registered. Not yet run: LuCI's `quota_rate` check in a browser, and a stock
+  install with busybox's own tools throughout.
+  Open from the same review, judged low and not fixed:
+  - A row unblocked after a snapshot taken while it was blocked loses about one 11-minute
+    interval of downloads from the history: its row key is carried by the block's counter,
+    so the build does not list it in the fresh file, while `R|<row>|d` is missing from
+    `last.vals`. Fix: decide freshness per key (`C` lines by key and tag), not per row.
+  - `nft-limiter-switch` takes no lock, and uci stages in the shared `/tmp/.uci`, so two
+    switch commands at once can have one `uci commit` carry the other's half-staged change.
+  - The switch ACL grants `file.exec` under `read` as under `write`, so a login given only
+    `read` can still switch. The README's setup grants both, so only a hand-made read-only
+    login is affected.
+  - LuCI's global schedule toggle (`gschedule` `cfgvalue` in `nftlimiter/app.js`) still
+    treats only 00:00/00:00 as no window; cosmetic, the engine reads a missing flag as on.
+  - Invalid hours are logged twice per rebuild for a rule (`_collect_dev` and
+    `_emit_device` both call `_time_and_day_expr`).
 - v3.1.10 (2026-11-28): **a family switch can no longer change the wrong rule.** `nft-limiter-switch` found its rule by position and wrote by position, so a rule
   deleted or moved above it in LuCI between the read and the write, or before the commit,
   sent `on`/`off`/`hours` to a neighbour (see the invariant on uci names). It now reads the
