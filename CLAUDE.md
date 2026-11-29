@@ -223,6 +223,8 @@ commit messages; use `192.0.2.x` placeholders.
   seconds, about ten on an MT7621). v3.1.12 loses the same bytes by deleting the classes (read
   in its code, not measured). Proposed: rewrite only the keys whose set of classes changed;
   a key that only lost a class must still be rewritten, or its smaller sum reads as a reset.
+  Left until the quota across a rebuild (the "Not yet seen on a router" line below) has
+  been seen, because that check reads the same history.
   The release went onto that router with install.sh the same evening (3.1.12-r1 to
   3.1.13-r1, 39 s): the nine classes kept counting through the package upgrade and its
   `start`, and no filter was written. Its post-upgrade `uci commit` saved another
