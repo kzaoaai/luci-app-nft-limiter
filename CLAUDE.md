@@ -232,7 +232,16 @@ commit messages; use `192.0.2.x` placeholders.
   Then onto the two Filogic routers, whose shapers v3.1.12 had built (14 and 16 s): their
   classes (5 and 15) kept counting and no filter was written, so the new engine's first
   rebuild leaves an old tree as it is. All three routers run v3.1.13.
-  Not yet done: a class added or removed on a live router.
+  A class added and removed on the live MT7621 the same evening: a row for an unused
+  address appended, rebuilt, deleted, rebuilt (10 s each), the engine's tc calls logged by a
+  pass-through `tc` put ahead in PATH. The add wrote the class, its leaf, the shaper filter
+  and one redirect filter per LAN device (two there), and a `qdisc add ... clsact` per LAN
+  device that tc refuses because the hook is there; the remove wrote four deletes (the two
+  redirect filters, the shaper filter, the class; the leaf goes with it). Through both, the
+  other nine classes and leaves kept counting and their 27 filters kept their actions and
+  install times; the config file was byte-identical afterwards. The deleted row's `R|`
+  lines stayed in `last.vals` at 0 until the next snapshot (a rebuild's snapshot reads the
+  rules before they are replaced) and left no record.
 - v3.1.12 (2026-11-29): **missing history keys are judged per key, not per
   row.** The build wrote the rows it carried no counter to (`nft-limiter.fresh`), so a row
   unblocked after a snapshot taken while it was blocked (its row key carried by the block's
