@@ -133,8 +133,8 @@ commit messages; use `192.0.2.x` placeholders.
 - **A class's fq_codel leaf has the handle tag + 0x100** (`101:` to `1ff:`), never the tag's
   own number: a handle is one of a kind on the device, and tag 1 (rule 0) would ask for the
   root HTB's `1:`. Nothing reads the leaf handles; the classes stay `1:<hex tag>`.
-- **A rebuild changes the shaper in place and never deletes what stays in use** (after
-  v3.1.12). `_tc_apply` reads the live tree and writes only what the new tags lack, and
+- **A rebuild changes the shaper in place and never deletes what stays in use** (since
+  v3.1.13). `_tc_apply` reads the live tree and writes only what the new tags lack, and
   every write is a `replace` (create, or change in place), so a misread tree costs a needless
   command, never a missing class. What no tag uses any more goes in `_tc_prune`, after
   `nft -f`: until the new rules are in, the old ones still tag for it, and a tagged packet
@@ -170,7 +170,7 @@ commit messages; use `192.0.2.x` placeholders.
 
 ## Current state
 
-- Committed 2026-11-29 after v3.1.12, not released, installed by hand on one router: **a rebuild no
+- v3.1.13 (2026-11-29; before the release, installed by hand on one router): **a rebuild no
   longer takes the shaper down.** Up to v3.1.12 `_tc_apply` deleted the IFB root qdisc and
   added every class again, and `_tc_attach` deleted and re-added every redirect filter on
   every LAN device, at every rebuild (`tcsync` did the second at every LAN ifup). Shaped
@@ -380,8 +380,8 @@ commit messages; use `192.0.2.x` placeholders.
   lowered quota with the real build. A quota lowered below its use and raised again in the
   same period counts on from the lower figure: the rebuild knows no more than the kernel
   reports, and that is at most the quota.
-  Found the same day: `_tc_apply` rebuilt the whole shaper at every rebuild (fixed after
-  v3.1.12, the first entry above).
+  Found the same day: `_tc_apply` rebuilt the whole shaper at every rebuild (fixed in
+  v3.1.13, the first entry above).
 
 - v3.1.7 (2026-11-12): **quota-only rules** (UCI `quota_only`, LuCI "Quota Only" in the Edit dialog).
   A rule with no block and no speeds normally exempts its targets from everything after it (its
