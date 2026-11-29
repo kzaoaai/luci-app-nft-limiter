@@ -170,7 +170,7 @@ commit messages; use `192.0.2.x` placeholders.
 
 ## Current state
 
-- Committed 2026-11-29 after v3.1.12, not released, not installed on any router: **a rebuild no
+- Committed 2026-11-29 after v3.1.12, not released, installed by hand on one router: **a rebuild no
   longer takes the shaper down.** Up to v3.1.12 `_tc_apply` deleted the IFB root qdisc and
   added every class again, and `_tc_attach` deleted and re-added every redirect filter on
   every LAN device, at every rebuild (`tcsync` did the second at every LAN ifup). Shaped
@@ -211,8 +211,19 @@ commit messages; use `192.0.2.x` placeholders.
   restarts each at 0), every redirect and shaper filter still showed the install time of the
   rebuild 14 hours before, so none was written, and the `S|` lines of `last.vals` were
   rewritten to values between the counters read before and after.
-  Not yet done: the patch installed on a router, a rebuild that changes the tags there, and
-  the history after one.
+  Then installed on that MT7621 by copying the engine over v3.1.12's (its package still
+  says 3.1.12; the next release's install.sh overwrites it) and one row's rate changed from
+  4 to 5 Mbit and back, each a 14 s rebuild: the class showed the new rate with its counter
+  and its leaf's counter unchanged, the other eight classes kept counting, no filter was
+  written (install times unchanged), and the snapshots around the rebuilds held ordinary
+  intervals (the changed row's first was 88130321 B for 11 minutes, exactly the live counter
+  less the value the rebuild before had stored).
+  Seen there, not fixed: what a class passes between a rebuild's snapshot and `_tc_apply`'s
+  rewrite of the `S|` lines is in no interval (387 B that time; at most the rate times those
+  seconds, about ten on an MT7621). v3.1.12 loses the same bytes by deleting the classes (read
+  in its code, not measured). Proposed: rewrite only the keys whose set of classes changed;
+  a key that only lost a class must still be rewritten, or its smaller sum reads as a reset.
+  Not yet done: a class added or removed on a live router, and an install on the other two.
 - v3.1.12 (2026-11-29): **missing history keys are judged per key, not per
   row.** The build wrote the rows it carried no counter to (`nft-limiter.fresh`), so a row
   unblocked after a snapshot taken while it was blocked (its row key carried by the block's
