@@ -97,10 +97,15 @@ commit messages; use `192.0.2.x` placeholders.
   `_delta_line` a key missing from the last snapshot, or a counter that went down, is a
   baseline, never traffic: before v3.1.4 a stop/start or upgrade, and every firewall reload
   (fw4 re-reads the include file, whose counters are frozen at the last rebuild), re-counted
-  each rule's whole total as one interval. The exception is a row the last build carried no
-  counter to (a new rule, a changed target list, every row after a start): the build lists
-  those row keys in `/var/run/nft-limiter.fresh`, and a key of theirs the last snapshot lacks
-  (`R` or per-address `A`) is counted from zero, since their counters and sets began at zero.
+  each rule's whole total as one interval. The exception is a missing `R` or per-address `A`
+  key the last build did not seed: the build lists the keys it gave a non-zero carried value in
+  `/var/run/nft-limiter.seeded` (by the same tag → key mapping as `_collect_values`; `dn` goes
+  with `d`), and a missing key not listed there is counted from zero, since its counter began
+  at zero at the build (a new row or address, an unblocked row's pass counters, every row
+  after a start) or at a firewall reload since. This holds because `build_chain` snapshots
+  first, so every key of the old rules is in `last.vals` and a listed key can only go missing
+  across a gap (a snapshot that found no chain). No seeded file (a build before v3.1.12):
+  every missing key is a baseline.
   And every command but `status`/`stats` holds `flock` on `/var/lock/nft-limiter.lock`, so a
   snapshot never reads the new keys file against the old chain.
 - **Every rebuild deletes every `nftlim_` set but the `nftlim_v6_*` ones**, in the same
@@ -143,6 +148,25 @@ commit messages; use `192.0.2.x` placeholders.
 
 ## Current state
 
+- On main, not released (2026-11-29): **missing history keys are judged per key, not per
+  row.** The build wrote the rows it carried no counter to (`nft-limiter.fresh`), so a row
+  unblocked after a snapshot taken while it was blocked (its row key carried by the block's
+  drop counter) lost its first interval of passed traffic, and a new address in an existing
+  row lost its first interval in the per-address history. The build now lists the keys it
+  seeded (`nft-limiter.seeded`, the invariant above), and `_delta_line` counts any other
+  missing `R`/`A` key from zero. Since that would book a key's whole total if a snapshot read
+  nothing while the counters ran on, `_collect_values` now fails when `nft list` does while
+  rules are in force (keys file not empty), and `snapshot` then stores nothing and logs
+  "history snapshot skipped" (the next delta covers both intervals); `history`'s live bar is
+  left out the same way. A seed awk that fails leaves no seeded file. Tested on synthetic
+  snapshots (macOS awk, busybox awk on an MT7621): unblock, a new address after a gap, no seeded file, an empty one, a counter that
+  went down, waste with and without a seeded `dn`. Dry build against that router's live config
+  with busybox tools: rc 0; 109 seeded keys (31 `R` counting `dn`, 78 `A`), every one but `dn`
+  live, every live non-zero `R`/`A` key seeded and no zero one. Dry snapshots there: a failing
+  `nft list` left `last.vals` and `fine.log` unchanged and logged once; with no keys file the
+  snapshot still ran. Open, older than this: after a firewall reload `R|<row>|d` goes down
+  and is a baseline while the tc class counters run on, so that interval's waste is about
+  minus what the classes delivered (range sums understate waste; the UI clamps only the sum).
 - v3.1.11 (2026-11-28): fixes from an outside review, each checked
   against the code. **The family-switch login could write nft statements**: `hours` checked
   its values with `echo | grep -qE '^HH:MM$'`, which passes a value with a newline when any
@@ -187,10 +211,6 @@ commit messages; use `192.0.2.x` placeholders.
   both triggers registered. Not yet run: LuCI's `quota_rate` check in a browser, and a stock
   install with busybox's own tools throughout.
   Open from the same review, judged low and not fixed:
-  - A row unblocked after a snapshot taken while it was blocked loses about one 11-minute
-    interval of downloads from the history: its row key is carried by the block's counter,
-    so the build does not list it in the fresh file, while `R|<row>|d` is missing from
-    `last.vals`. Fix: decide freshness per key (`C` lines by key and tag), not per row.
   - `nft-limiter-switch` takes no lock, and uci stages in the shared `/tmp/.uci`, so two
     switch commands at once can have one `uci commit` carry the other's half-staged change.
   - The switch ACL grants `file.exec` under `read` as under `write`, so a login given only

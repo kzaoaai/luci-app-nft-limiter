@@ -50,11 +50,13 @@ FW4_LINK="/usr/share/nftables.d/table-post/30-nft-limiter.nft"
 # Row index -> row key ("sorted,targets") at the last build, so a rebuild
 # can carry each row's counters over even if rows were reordered.
 KEYS_FILE="/var/run/nft-limiter.keys"
-# Row keys the last build carried no counter to (a new row, or every row
-# after a start): their counters began at zero, so the history counts a
-# key of theirs that the last snapshot lacked from zero instead of taking
-# it as a baseline (_delta_line). Rewritten at each build.
-FRESH_FILE="/var/run/nft-limiter.fresh"
+# History keys (R and per-address A) the last build started from a carried,
+# non-zero count. The history counts a key the last snapshot lacked from
+# zero unless it is listed here, since every other counter began at zero
+# at the build or at a firewall reload since (_delta_line). With no file
+# (a build before v3.1.12), every such key is a baseline. Rewritten at
+# each build.
+SEED_FILE="/var/run/nft-limiter.seeded"
 # Download control mode (UCI "mode"): "shape" (default) queues each rule's
 # downloads in its own HTB + fq_codel class; "police" drops what exceeds
 # the rate (nft limit). Uploads are always policed: dropped uploads never
@@ -949,12 +951,27 @@ build_chain() {
         cat "$rules_file"
         printf '}\n'
     } > "${FW4_BODY}.new"
-    # The rows no counter was carried to (see FRESH_FILE).
-    awk -F '\t' -v cf="$_carry_file" '
-        BEGIN { while ((getline l < cf) > 0) { split(l, a, "\t")
-                    if (a[1] == "C") { k = a[2]; sub(/[|][^|]*$/, "", k); C[k] = 1 } }
-                if (!("default" in C)) print "default" }
-        !($2 in C) && !($2 in N) { N[$2] = 1; print $2 }' "${KEYS_FILE}.new" > "${FRESH_FILE}.new"
+    # The history keys a non-zero carried count went to (see SEED_FILE),
+    # by the tag to key mapping of _collect_values. A key gets "dn" with
+    # "d" since which passes tag no class is not known here; the snapshot
+    # just taken holds every key of the old rules, so a listed key the next
+    # snapshot finds missing came back after a gap and stays a baseline.
+    # If this awk fails there is no file: every missing key is a baseline.
+    if awk -F '\t' '
+        $1 == "C" && $4 + 0 > 0 { k = $2; t = k; sub(/[|][^|]*$/, "", k); sub(/^.*[|]/, "", t)
+            if (t ~ /^dl6?_(q)?pass$/) { print "R|" k "|d"; print "R|" k "|dn" }
+            else if (t ~ /^ul6?_(q)?pass$/) print "R|" k "|u"
+            else if (t ~ /^dl/) print "R|" k "|dd"
+            else if (t ~ /^ul/) print "R|" k "|ud" }
+        $1 == "S" { k = $2; d = k; sub(/[|][^|]*$/, "", k); sub(/^.*[|]/, "", d)
+            d = (d ~ /^dl/) ? "d" : "u"; s = $3
+            while (match(s, /[0-9a-fA-F.:]+ counter packets [0-9]+ bytes [0-9]+/)) {
+                split(substr(s, RSTART, RLENGTH), f, " ")
+                if (f[6] + 0 > 0) print "A|" k "|" f[1] "|" d
+                s = substr(s, RSTART + RLENGTH) } }' "$_carry_file" > "${SEED_FILE}.raw"; then
+        sort -u "${SEED_FILE}.raw" > "${SEED_FILE}.new"
+    else rm -f "${SEED_FILE}.new"; fi
+    rm -f "${SEED_FILE}.raw"
     rm -f "$rules_file" "$_obj_file" "$_learn_file" "$_carry_file"
 
     # Apply it ourselves in one transaction: ensure the chain exists, flush
@@ -1013,7 +1030,8 @@ build_chain() {
     nft -f "$NFT_FILE" || return 1
     mv "${FW4_BODY}.new" "$FW4_BODY"
     mv "${KEYS_FILE}.new" "$KEYS_FILE"
-    mv "${FRESH_FILE}.new" "$FRESH_FILE"
+    if [ -f "${SEED_FILE}.new" ]; then mv "${SEED_FILE}.new" "$SEED_FILE"; else rm -f "$SEED_FILE"; fi
+    rm -f /var/run/nft-limiter.fresh    # its row-based list, before v3.1.12
     if [ -f "${UNRES_FILE}.new" ]; then mv "${UNRES_FILE}.new" "$UNRES_FILE"; else rm -f "$UNRES_FILE"; fi
     date +%z > "$TZOFF_FILE"
 }
@@ -1044,7 +1062,7 @@ stop() {
     for name in $(_list_objects set); do
         nft delete set inet "${NFT_TABLE}" "$name" 2>/dev/null
     done
-    rm -f "$NFT_FILE" "$TZOFF_FILE" "$FW4_BODY" "$KEYS_FILE" "$FRESH_FILE" "$UNRES_FILE"
+    rm -f "$NFT_FILE" "$TZOFF_FILE" "$FW4_BODY" "$KEYS_FILE" "$SEED_FILE" "$UNRES_FILE"
 }
 
 status() {
@@ -1085,9 +1103,17 @@ _tz_seconds() {
         o = h * 3600 + m * 60; print (s == "-") ? -o : o }'
 }
 
+# _collect_values -- print the current "key<TAB>value" lines. Returns 1 if
+#   the chain or the sets could not be listed while rules are in force (a
+#   nft error, or the moment a firewall restart has no chain yet): the
+#   values would lack every key, and a key the next snapshot then finds
+#   missing and not seeded would book its whole total as one interval.
 _collect_values() {
-    local name idx dir key i dev f
-    nft list chain inet "$NFT_TABLE" "$NFT_CHAIN" 2>/dev/null | awk -v kf="$KEYS_FILE" '
+    local name idx dir key i dev f chain sets rc=0
+    chain=$(nft list chain inet "$NFT_TABLE" "$NFT_CHAIN" 2>/dev/null) || rc=1
+    sets=$(nft list sets table inet "$NFT_TABLE" 2>/dev/null) || rc=1
+    [ -s "$KEYS_FILE" ] || rc=0
+    printf '%s\n' "$chain" | awk -v kf="$KEYS_FILE" '
         BEGIN { FS = "[ \t]+"; while ((getline l < kf) > 0) { split(l, a, "\t"); key[a[1]] = a[2] } }
         / counter packets / && / comment "/ {
             b = c = ""
@@ -1118,7 +1144,7 @@ _collect_values() {
         END { for (k in V) print k "\t" V[k] }'
     # Every per-address set from one listing (a command chain per set took
     # 0.9 s for 12 sets on an MT7621; this takes 0.3 s).
-    nft list sets table inet "$NFT_TABLE" 2>/dev/null | awk -v kf="$KEYS_FILE" -v p="${OBJ_PREFIX}acct_" '
+    printf '%s\n' "$sets" | awk -v kf="$KEYS_FILE" -v p="${OBJ_PREFIX}acct_" '
         BEGIN { while ((getline l < kf) > 0) { split(l, a, "\t"); key[a[1]] = a[2] } key["def"] = "default" }
         $1 == "set" { k = ""; if (index($2, p) != 1) next
             idx = substr($2, length(p) + 1); dir = idx; sub(/_.*/, "", idx); sub(/^[^_]*_/, "", dir)
@@ -1151,6 +1177,7 @@ _collect_values() {
                   f = "/sys/class/net/" dv "/statistics/" (n == 1 ? "rx" : "tx") "_bytes"
                   if ((getline v < f) > 0) printf "I|%s|%s\t%s\n", i, (n == 1 ? "rx" : "tx"), v
                   close(f) } }'
+    return $rc
 }
 
 # _acc_add <acc file> <bucket start> <closed log> -- add the delta line on
@@ -1200,7 +1227,7 @@ _hist_restore() {
     mkdir -p "$HIST_DIR" && tar -xzf "$HIST_SAVE" -C "$HIST_DIR" 2>/dev/null
 }
 
-# _delta_line <now> <last.vals> [fresh] -- read current "key<TAB>value" lines on
+# _delta_line <now> <last.vals> [seeded] -- read current "key<TAB>value" lines on
 #   stdin and print "<now> key=delta ..." for the non-zero deltas (a value
 #   that went down was reset, so its delta is the new value). Adds each
 #   row's download waste, R|<row key>|w: dropped downloads (dd), plus in
@@ -1208,9 +1235,10 @@ _hist_restore() {
 #   (d - dn - S; dn = downloads passed without a class tag, which go on to
 #   a later rule or the global limit). dn is not written to the history.
 _delta_line() {
-    awk -v now="$1" -v lf="$2" -v ff="$3" -F '\t' '
+    awk -v now="$1" -v lf="$2" -v sf="$3" -F '\t' '
         BEGIN { while ((getline l < lf) > 0) { split(l, a, "\t"); last[a[1]] = a[2] }
-                if (ff != "") while ((getline l < ff) > 0) F[l] = 1 }
+                # getline gives 0 at the end of a file, -1 if there is none.
+                if (sf != "") { while ((r = (getline l < sf)) > 0) Sd[l] = 1; seeds = (r == 0) } }
         # A key missing from the last snapshot, or one whose counter went
         # down, is a new baseline, not traffic. Counters carry over rebuilds,
         # so a rule that vanished for one snapshot (a stop/start, an upgrade)
@@ -1219,12 +1247,12 @@ _delta_line() {
         # rebuild. Either way the next delta would be the whole total.
         # S| keys are the exception: _tc_apply drops them on purpose when it
         # recreates the classes, whose counters really do start at 0. So is
-        # a missing key of a row in the fresh file: the build carried no
-        # counter to that row, so its counters and sets began at zero then.
+        # a missing R or A key the last build did not seed (SEED_FILE): its
+        # counter began at zero, at the build (a new row or address, a row
+        # unblocked, every row after a start) or at a firewall reload since.
         { c = $2 + 0
           if ($1 !~ /^S\|/ && (!($1 in last) || c < last[$1] + 0)) {
-              split($1, f, "[|]")
-              if (!($1 in last) && f[1] ~ /^[RA]$/ && (f[2] in F)) D[$1] = c
+              if (!($1 in last) && seeds && $1 ~ /^[RA]\|/ && !($1 in Sd)) D[$1] = c
               P[$1] = 1; next }
           p = ($1 in last) ? last[$1] + 0 : 0; d = (c >= p) ? c - p : c
           D[$1] = d; P[$1] = 1 }
@@ -1257,12 +1285,17 @@ snapshot() {
     mkdir -p "$HIST_DIR"
     now=$(date +%s)
     cur="$HIST_DIR/cur.$$"
-    _collect_values > "$cur"
+    # A failed read is skipped, not stored: the next snapshot's delta from
+    # the same last.vals covers both intervals.
+    if ! _collect_values > "$cur"; then
+        rm -f "$cur"; logger -t nft-limiter "history snapshot skipped: nft could not list the rules"
+        return 0
+    fi
     if [ ! -f "$HIST_DIR/last.vals" ]; then
         mv "$cur" "$HIST_DIR/last.vals"; echo "$now" > "$HIST_DIR/last.ts"
         return 0
     fi
-    line=$(_delta_line "$now" "$HIST_DIR/last.vals" "$FRESH_FILE" < "$cur")
+    line=$(_delta_line "$now" "$HIST_DIR/last.vals" "$SEED_FILE" < "$cur")
     mv "$cur" "$HIST_DIR/last.vals"; echo "$now" > "$HIST_DIR/last.ts"
     echo "$line" >> "$HIST_DIR/fine.log"
     off=$(_tz_seconds)
@@ -1389,7 +1422,8 @@ _hist_records() {
       [ -f "$HIST_DIR/fine.log" ] && awk -v F="$F" -v T="$T" -v a="$H1" -v b="$H2" \
           '$1 >= F && $1 < T + 60 && ($1 < a || $1 >= b) { print 0, $0 }' "$HIST_DIR/fine.log"
       if [ -f "$HIST_DIR/last.vals" ] && [ $(( T + 60 )) -gt "$(date +%s)" ]; then
-          echo "0 $(_collect_values | _delta_line "$(date +%s)" "$HIST_DIR/last.vals" "$FRESH_FILE")"
+          local live
+          live=$(_collect_values) && echo "0 $(printf '%s\n' "$live" | _delta_line "$(date +%s)" "$HIST_DIR/last.vals" "$SEED_FILE")"
       fi; } 2>/dev/null
 }
 
