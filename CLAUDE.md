@@ -231,7 +231,9 @@ commit messages; use `192.0.2.x` placeholders.
   in its code, not measured). Proposed: rewrite only the keys whose set of classes changed;
   a key that only lost a class must still be rewritten, or its smaller sum reads as a reset.
   Left until the quota across a rebuild (the "Not yet seen on a router" line below) has
-  been seen, because that check reads the same history.
+  been seen, because that check reads the same history. The stub test does not show the
+  gap: `rebuild` in `tests/tc-stub/run.sh` passes no traffic between its snapshot and
+  `_tc_apply`, so a test for the fix needs a `traffic` call there.
   The release went onto that router with install.sh the same evening (3.1.12-r1 to
   3.1.13-r1, 39 s): the nine classes kept counting through the package upgrade and its
   `start`, and no filter was written. Its post-upgrade `uci commit` saved another
