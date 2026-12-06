@@ -228,12 +228,18 @@ commit messages; use `192.0.2.x` placeholders.
   Seen there, not fixed: what a class passes between a rebuild's snapshot and `_tc_apply`'s
   rewrite of the `S|` lines is in no interval (387 B that time; at most the rate times those
   seconds, about ten on an MT7621). v3.1.12 loses the same bytes by deleting the classes (read
-  in its code, not measured). Proposed: rewrite only the keys whose set of classes changed;
-  a key that only lost a class must still be rewritten, or its smaller sum reads as a reset.
-  Left until the quota across a rebuild (the "Not yet seen on a router" line below) has
-  been seen, because that check reads the same history. The stub test does not show the
-  gap: `rebuild` in `tests/tc-stub/run.sh` passes no traffic between its snapshot and
-  `_tc_apply`, so a test for the fix needs a `traffic` call there.
+  in its code, not measured). **Decided 2026-12-06 (AA): not fixed.** The rule counters lose
+  the same window and more: `_snapshot_counters` reads the carry (counters and quota use)
+  right after the rebuild's snapshot, and what the old rules count from then until `nft -f`
+  goes with them, so `R|<row>|d`, the per-address keys and the quotas' `used` miss the whole
+  rebuild (read in the code, not measured). Waste is `d - dn - S` and nothing else reads `S`,
+  so today both sides miss nearly the same seconds; keeping the `S` bytes alone (the fix
+  first proposed here: rewrite only the keys whose set of classes changed) would book each
+  rebuild as negative waste of the rate times the whole rebuild. Fixing both means reading
+  the carry again just before `nft -f` and writing the seeds again, in the seed and quota
+  carry that v3.1.8 repaired, for at most the rate times about ten seconds per rebuild on
+  an MT7621. The stub test does not show the gap: `rebuild` in `tests/tc-stub/run.sh`
+  passes no traffic between its snapshot and `_tc_apply`.
   The release went onto that router with install.sh the same evening (3.1.12-r1 to
   3.1.13-r1, 39 s): the nine classes kept counting through the package upgrade and its
   `start`, and no filter was written. Its post-upgrade `uci commit` saved another
