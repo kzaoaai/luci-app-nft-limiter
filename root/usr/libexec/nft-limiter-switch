@@ -139,7 +139,7 @@ _list_cb() {
 
 _apply() {
     uci commit "$NAME"
-    /etc/init.d/nft-limiter reapply >/dev/null 2>&1
+    /etc/init.d/nft-limiter reapply >/dev/null 2>&1 8>&-
 }
 
 # A case pattern matches the whole value. grep matches line by line, so a
@@ -171,6 +171,21 @@ case "$cmd" in
     status)
         _state "$sec"
         exit 0 ;;
+esac
+
+# Writes never interleave: the lock is the open fd 8, gone with the process
+# (the engine's own lock, /var/lock/nft-limiter.lock, is not used here: the
+# reapply below takes it and would wait on us). Then read again, since
+# another run may have changed the rules while we waited.
+if command -v flock >/dev/null; then exec 8>/var/lock/nft-limiter-switch.lock; flock -x 8; fi
+_find "$name" || _fail "unknown switch"
+# uci commit saves everything staged for the config, so refuse before
+# staging anything when something else already is.
+if [ -n "$(uci -q changes "$NAME")" ]; then
+    _fail "the router has unsaved changes to the limiter rules; try again in a minute"
+fi
+
+case "$cmd" in
     on)
         _own_name
         _set enable=1 block=1 ;;

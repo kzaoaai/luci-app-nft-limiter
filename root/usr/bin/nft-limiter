@@ -294,12 +294,20 @@ unresync() {
 #   reload had already dropped the chain (~1.5 s without rules); remove it.
 # -----------------------------------------------------------------------
 check_firewall_hook() {
-    local sec
+    local sec secs=""
     [ -L "$FW4_LINK" ] || { mkdir -p "${FW4_LINK%/*}"; ln -sf "$FW4_BODY" "$FW4_LINK"; }
-    for sec in $(uci -q show firewall | sed -n "s/^firewall\.\([^.]*\)\.path='\/usr\/bin\/nft-limiter'$/\1/p"); do
+    secs=$(uci -q show firewall | sed -n "s/^firewall\.\([^.]*\)\.path='\/usr\/bin\/nft-limiter'$/\1/p")
+    [ -n "$secs" ] || return 0
+    # uci commit saves everything staged for the config, not only our
+    # deletions: with other changes staged, leave the old include for later.
+    if uci -q changes firewall | grep -q .; then
+        logger -t nft-limiter "old firewall include left in place until the firewall config has no staged changes"
+        return 0
+    fi
+    for sec in $secs; do
         uci -q delete "firewall.${sec}"
     done
-    uci -q changes firewall | grep -q . && uci commit firewall
+    uci -q commit firewall
     return 0
 }
 
@@ -1018,7 +1026,9 @@ build_chain() {
     _tags_new="/tmp/nft-limiter-tags.$$"
     : > "$_tags_new"
     _shape=0
-    [ "$(uci -q get "${NAME}.@${NAME}[0].mode")" != police ] && _shape=1
+    # _force_police is the in-process override of the "mode" option (set only
+    # by the fallback below); nothing is staged in uci for it.
+    [ "$_force_police" = 1 ] || [ "$(uci -q get "${NAME}.@${NAME}[0].mode")" = police ] || _shape=1
     # Record usage up to now before the rules change.
     snapshot >/dev/null 2>&1
     : > "$rules_file"; : > "$_obj_file"; : > "$_learn_file"; : > "${KEYS_FILE}.new"
@@ -1141,9 +1151,9 @@ build_chain() {
         if ! _tc_apply "$_tags_new"; then
             logger -t nft-limiter "shaping unavailable (needs kmod-ifb, kmod-sched-core, tc); policing instead"
             rm -f "$_tags_new"
-            uci -q set "${NAME}.@${NAME}[0].mode=police"
+            _force_police=1
             build_chain; local rc=$?
-            uci -q revert "${NAME}.@${NAME}[0].mode"
+            _force_police=0
             return $rc
         fi
     else

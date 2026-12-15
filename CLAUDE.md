@@ -115,6 +115,16 @@ commit messages; use `192.0.2.x` placeholders.
   every missing key is a baseline.
   And every command but `status`/`stats` holds `flock` on `/var/lock/nft-limiter.lock`, so a
   snapshot never reads the new keys file against the old chain.
+- **The engine never stages anything in uci for itself** (working tree 2026-12-15, not
+  released or deployed yet). `check_firewall_hook` used to commit any staged firewall change at
+  every start; it now touches uci only when an old `/usr/bin/nft-limiter` include exists, and
+  with other firewall changes staged it logs one line and leaves the include for a later
+  start. The police fallback in `build_chain` (shaping unavailable) used to stage
+  `mode=police` in the shared `/tmp/.uci` for a whole rebuild, where any other commit made it
+  permanent; it now sets the shell variable `_force_police`, read at the one place the mode is
+  read (`_shape`) and cleared when the second build returns. The upgrade keep list
+  `root/lib/upgrade/keep.d/luci-app-nft-limiter` holds `/etc/nft-limiter.hist.tgz` (the usage
+  history, used-up quotas included), which a stock sysupgrade used to drop (NL-5).
 - **Every rebuild deletes every `nftlim_` set but the `nftlim_v6_*` ones**, in the same
   transaction, and declares them again: declaring a set that exists only adds elements, so
   before v3.1.11 a removed reservation stayed in `nftlim_res` and a per-device quota or
@@ -323,8 +333,13 @@ commit messages; use `192.0.2.x` placeholders.
   both triggers registered. Not yet run: LuCI's `quota_rate` check in a browser, and a stock
   install with busybox's own tools throughout.
   Open from the same review, judged low and not fixed:
-  - `nft-limiter-switch` takes no lock, and uci stages in the shared `/tmp/.uci`, so two
-    switch commands at once can have one `uci commit` carry the other's half-staged change.
+  - `nft-limiter-switch` took no lock, and uci stages in the shared `/tmp/.uci`, so two
+    switch commands at once could have one `uci commit` carry the other's half-staged change.
+    Fixed in the working tree on 2026-12-15 (not released or deployed yet): a write command
+    now holds `flock` on `/var/lock/nft-limiter-switch.lock` (not the engine's lock file: its
+    `reapply` takes that one and would wait on the switch), and refuses with the usual
+    `{"error":...,"text":...}` reply when `uci changes nft-limiter` is not empty, before
+    staging anything. Only a stub run on the Mac so far.
   - The switch ACL grants `file.exec` under `read` as under `write`, so a login given only
     `read` can still switch. The README's setup grants both, so only a hand-made read-only
     login is affected.
