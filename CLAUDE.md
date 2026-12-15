@@ -187,6 +187,18 @@ commit messages; use `192.0.2.x` placeholders.
 
 ## Current state
 
+- v3.1.14 (2026-12-15): **the engine and the switch no longer commit someone else's staged uci
+  changes**, and the usage history is on the package's upgrade keep list (both described
+  above). `nft-limiter-switch` now takes its own `flock`, refuses an unknown switch before
+  writing, and refuses with "the router has unsaved changes to the limiter rules" while
+  `uci changes nft-limiter` is not empty. Checked before the release: `dash -n`,
+  `tests/tc-stub/run.sh`, and a stub test of the refusals and the police fallback; the
+  switch's success path has not run outside a router. Installed with install.sh on the two
+  Filogic routers the same day (3.1.13-r1 to 3.1.14-r1, nothing staged on either first): both
+  files match the repo by md5, the keep.d file is present, and the one router counted
+  before had the same number of limit and quota rules after (16). The MT7621 router still
+  runs v3.1.13, held for its used-up-quota check (NL-6: saving the history when a quota is
+  first used up waits for that too).
 - v3.1.13 (2026-11-29; before the release, installed by hand on one router): **a rebuild no
   longer takes the shaper down.** Up to v3.1.12 `_tc_apply` deleted the IFB root qdisc and
   added every class again, and `_tc_attach` deleted and re-added every redirect filter on
@@ -256,7 +268,7 @@ commit messages; use `192.0.2.x` placeholders.
   package's staged options, as the install note above says it does.
   Then onto the two Filogic routers, whose shapers v3.1.12 had built (14 and 16 s): their
   classes (5 and 15) kept counting and no filter was written, so the new engine's first
-  rebuild leaves an old tree as it is. All three routers run v3.1.13.
+  rebuild leaves an old tree as it is. All three routers ran v3.1.13 until v3.1.14.
   A class added and removed on the live MT7621 the same evening: a row for an unused
   address appended, rebuilt, deleted, rebuilt (10 s each), the engine's tc calls logged by a
   pass-through `tc` put ahead in PATH. The add wrote the class, its leaf, the shaper filter
