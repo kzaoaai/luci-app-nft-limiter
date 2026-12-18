@@ -219,6 +219,14 @@ commit messages; use `192.0.2.x` placeholders.
   `list` identical to v3.1.14's (no switch rules on that router). `nft -c` there: `ip daddr
   192.0.2.08` fails "Could not resolve hostname", `/024` is accepted. Not run: the wrapper
   under a real read-only login in a browser.
+  Installed with install.sh on one Filogic router the same day (3.1.14-r1 to 3.1.15-r1, nothing
+  staged first): the engine, the switch and the wrapper match the repo by md5, the wrapper is
+  755, the same 17 limit, quota and drop rules before and after, nothing staged or logged. The
+  other Filogic router waits: adblock-fast (dnsmasq.servers mode) had left two `dhcp` changes
+  staged (`serversfile`, an `addnmount` del_list) since its last start, and the package's
+  post-upgrade `uci commit` would make them permanent; a `serversfile` saved in the config
+  points dnsmasq at a file under `/var/run` that does not exist at the next boot (inferred,
+  not tried). The MT7621 router stays on v3.1.13 (NL-6, above).
 - v3.1.14 (2026-12-15): **the engine and the switch no longer commit someone else's staged uci
   changes**, and the usage history is on the package's upgrade keep list (both described
   above). `nft-limiter-switch` now takes its own `flock`, refuses an unknown switch before
