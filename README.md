@@ -39,6 +39,8 @@ wget -qO- https://raw.githubusercontent.com/kzaoaai/luci-app-nft-limiter/main/in
 
 Then open **LuCI → Network → NFT Limiter**.
 
+The script stops, before it downloads anything, if `uci changes` lists unsaved changes on the router: installing a package ends in a `uci commit` that would save them along with its own. Save them (`uci commit <config>`) or discard them (`uci revert <config>`) and run it again. Changes left unsaved in LuCI are kept per login session and do not count.
+
 The limiter is on when its service is enabled, and that is the only switch: the Enable/Disable buttons in LuCI, System → Startup, `/etc/init.d/nft-limiter on|off` and a Home Assistant service switch all turn it on or off. (Before v3.1.5 a separate `enabled` option also had to be set; upgrading carries its value over and removes it.)
 
 ## UCI config reference

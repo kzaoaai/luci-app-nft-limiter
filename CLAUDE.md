@@ -46,7 +46,12 @@ commit messages; use `192.0.2.x` placeholders.
   api.github.com and raw.githubusercontent.com work (seen 2026-11-12; a header-size limit in
   uclient is inferred). If both fail it prints the link and the manual commands. The package's
   post-upgrade ends in a bare `uci commit` (OpenWrt's default postinst after uci-defaults), which
-  saves whatever the uci CLI has staged in `/tmp/.uci` on that router.
+  saves whatever the uci CLI has staged in `/tmp/.uci` on that router. So since 2026-12-18
+  install.sh refuses while `uci -q changes` lists anything (it names the configs, never the
+  values), at its start and again before the first package install; `uci commit <config>` or
+  `uci revert <config>`, then run it again. It is served from `main`, so the guard took effect
+  without a release; the package itself still commits, so `apk add`/`opkg install` by hand
+  and LuCI's Software page are not guarded.
 - Checks: `dash -n` and `ssh <router> 'sh -n' <` for shell; `node --check` for JS. Dry-run
   the engine against a router's live config: copy `nft-limiter` with `nft -f` → `nft -c -f`,
   `/var/run/nft-limiter.` → `/tmp/…`, the tc calls stubbed, and run `build_chain`
@@ -61,6 +66,9 @@ commit messages; use `192.0.2.x` placeholders.
 - Input and switch tests, no router: `dash tests/engine-input/run.sh` (leading-zero targets,
   a dead emit refusing the rebuild; engine sourced with stubs) and `dash tests/read-switch/run.sh`
   (the read wrapper's accept/refuse matrix, the switch's loaded-chain and error paths).
+  `dash tests/install-guard/run.sh` runs install.sh with its `/tmp` moved into a work directory
+  and stub `uci`, `apk`, `curl` and `wget`: refused with changes staged at the start (nothing
+  fetched) or by the first install (nothing installed), installs when clean.
 - **A test on the maintainer's routers is not a stock test unless busybox's tools are
   forced.** Those routers have gawk and GNU sed as `awk` and `sed`; a stock install has
   busybox's. Put `awk() { busybox awk "$@"; }` and `sed() { busybox sed "$@"; }` at the top
@@ -223,10 +231,20 @@ commit messages; use `192.0.2.x` placeholders.
   staged first): the engine, the switch and the wrapper match the repo by md5, the wrapper is
   755, the same 17 limit, quota and drop rules before and after, nothing staged or logged. The
   other Filogic router waits: adblock-fast (dnsmasq.servers mode) had left two `dhcp` changes
-  staged (`serversfile`, an `addnmount` del_list) since its last start, and the package's
-  post-upgrade `uci commit` would make them permanent; a `serversfile` saved in the config
-  points dnsmasq at a file under `/var/run` that does not exist at the next boot (inferred,
-  not tried). The MT7621 router stays on v3.1.13 (NL-6, above).
+  staged after a start that followed a failed one (`serversfile`, and the removal of an
+  `addnmount` value the file no longer holds), which the package's post-upgrade `uci commit`
+  would save. On closer reading that is harmless: adblock-fast commits the same `serversfile`
+  itself on a normal start (`update_config`), and the first router has it in its committed
+  config, adblock-fast's normal state there; the earlier worry that a saved `serversfile`
+  breaks dnsmasq at boot rested on nothing (a boot with it saved was not watched). It
+  waits for that `uci commit dhcp` (or an adblock-fast restart), since install.sh now refuses
+  (next entry). The MT7621 router stays on v3.1.13 (NL-6, above).
+- install.sh, 2026-12-18 (no release; served from `main`): refuses while uci has staged
+  changes (Build, test, release). Tested: `tests/install-guard/run.sh` (fails on the old
+  install.sh: it fetched and ran `apk update` with changes staged), and on both Filogic routers
+  with the real uci and `apk`, `opkg`, `curl`, `wget` and `uclient-fetch` stubbed: with two
+  `dhcp` changes staged it named `dhcp`, called no stub and left them staged; with nothing
+  staged it went on to the release fetch.
 - v3.1.14 (2026-12-15): **the engine and the switch no longer commit someone else's staged uci
   changes**, and the usage history is on the package's upgrade keep list (both described
   above). `nft-limiter-switch` now takes its own `flock`, refuses an unknown switch before
