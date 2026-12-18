@@ -11,6 +11,10 @@ commit messages; use `192.0.2.x` placeholders.
   transaction (`build_chain`); `stop`, `stats`, `snapshot`, `history`, `tcsync`.
 - `root/usr/libexec/nft-limiter-switch` — family switch command (status/on/off/hours) for a
   limited rpcd login; ACL `root/usr/share/rpcd/acl.d/luci-app-nft-limiter-switch.json`.
+- `root/usr/libexec/nft-limiter-read` — the one command the main ACL's `read` group may exec
+  (`chain`, `neigh`, `stats`, `history <preset>|<from> <to>`); the views call it instead of
+  `nft`, `ip` and `nft-limiter`, because rpcd matches the path and ignores the arguments. A new
+  read call in the JS needs a verb here (tests/read-switch/run.sh).
 - `root/etc/init.d/nft-limiter` (`on`/`off`/`reapply`, STOP=10 so stop runs at shutdown),
   `root/etc/hotplug.d/iface/10-nft-limiter` (WAN ifup → reapply; LAN ifup → `tcsync`),
   `root/etc/hotplug.d/ntp/30-nft-limiter` (ntpd "periodic", ~11 min: history snapshot;
@@ -54,6 +58,9 @@ commit messages; use `192.0.2.x` placeholders.
   delta per row; a change to what a rebuild writes means new numbers in `run.sh`. The stub
   answers in iproute2 6.18's JSON; it does not have the 32-bit text-output fault. `tests/` is
   not packaged (luci.mk installs `root/`, `htdocs/`, `luasrc/`, `po/`; read, not built).
+- Input and switch tests, no router: `dash tests/engine-input/run.sh` (leading-zero targets,
+  a dead emit refusing the rebuild; engine sourced with stubs) and `dash tests/read-switch/run.sh`
+  (the read wrapper's accept/refuse matrix, the switch's loaded-chain and error paths).
 - **A test on the maintainer's routers is not a stock test unless busybox's tools are
   forced.** Those routers have gawk and GNU sed as `awk` and `sed`; a stock install has
   busybox's. Put `awk() { busybox awk "$@"; }` and `sed() { busybox sed "$@"; }` at the top
@@ -115,8 +122,7 @@ commit messages; use `192.0.2.x` placeholders.
   every missing key is a baseline.
   And every command but `status`/`stats` holds `flock` on `/var/lock/nft-limiter.lock`, so a
   snapshot never reads the new keys file against the old chain.
-- **The engine never stages anything in uci for itself** (working tree 2026-12-15, not
-  released or deployed yet). `check_firewall_hook` used to commit any staged firewall change at
+- **The engine never stages anything in uci for itself** (since v3.1.14). `check_firewall_hook` used to commit any staged firewall change at
   every start; it now touches uci only when an old `/usr/bin/nft-limiter` include exists, and
   with other firewall changes staged it logs one line and leaves the include for a later
   start. The police fallback in `build_chain` (shaping unavailable) used to stage
@@ -187,6 +193,32 @@ commit messages; use `192.0.2.x` placeholders.
 
 ## Current state
 
+- v3.1.15 (2026-12-18): fixes NL-1, NL-2, NL-8 and LV-10 of the 2026-12-13 review.
+  **A target with leading zeros no longer breaks rebuilds.** `$(( ))` reads `08` as a bad octal
+  number and ends the shell: a `/08` prefix ended every rebuild (NL-1), and a zero-padded octet
+  ended the emit loop's subshell, so that row and every later one were left out while the
+  shorter ruleset still loaded (NL-2, blocks lost). The engine strips leading zeros before any
+  arithmetic (`_strip0`) and writes such targets without them (`_norm4`: nft reads
+  `192.0.2.08` as a host name, fails to resolve it and refuses the transaction; a `/024`
+  prefix it takes). The emit loop writes a marker after its last row, and a missing marker
+  refuses the rebuild before `nft -c`, so the rules in force stay. LuCI's `isIp4` and CIDR
+  check refuse leading zeros. **A read-only login can no longer run nft**: the `read` ACL
+  group granted exec of `/usr/sbin/nft`, `/usr/bin/nft-limiter` and `/sbin/ip`, and rpcd
+  ignores the arguments, so `nft flush ruleset` was allowed (NL-8); it now execs only
+  `nft-limiter-read`. **The switch no longer reports a block that never loaded** (LV-10):
+  `_apply` fails with "saved, but the limiter did not load it" when reapply fails and "saved,
+  but the limiter is switched off" when it is off (`off` succeeds), and `active_now` needs a
+  plain drop (no `limit`) with the rule's `dev_<idx>_dl|ul` comment in `nft list chain` when
+  the rule is in its hours (a speed limit's rule has the same comment and also drops).
+  Tested: `dash -n`, `tests/tc-stub/run.sh`, `tests/engine-input/run.sh` (it fails on v3.1.14
+  with `Illegal number: 08`) and `tests/read-switch/run.sh`, on the Mac; the last two again
+  under busybox sh on a Filogic router, with its gawk/GNU sed and with busybox's forced (all
+  pass but the ACL check, which needs python3). There, read-only: the wrapper against the real
+  nft, ip and engine (`chain`, `neigh`, `stats`, `history today`), refusing `flush ruleset`
+  and `chain flush` with exit 2, the same through `ubus call file exec`; the patched switch's
+  `list` identical to v3.1.14's (no switch rules on that router). `nft -c` there: `ip daddr
+  192.0.2.08` fails "Could not resolve hostname", `/024` is accepted. Not run: the wrapper
+  under a real read-only login in a browser.
 - v3.1.14 (2026-12-15): **the engine and the switch no longer commit someone else's staged uci
   changes**, and the usage history is on the package's upgrade keep list (both described
   above). `nft-limiter-switch` now takes its own `flock`, refuses an unknown switch before
@@ -347,11 +379,11 @@ commit messages; use `192.0.2.x` placeholders.
   Open from the same review, judged low and not fixed:
   - `nft-limiter-switch` took no lock, and uci stages in the shared `/tmp/.uci`, so two
     switch commands at once could have one `uci commit` carry the other's half-staged change.
-    Fixed in the working tree on 2026-12-15 (not released or deployed yet): a write command
+    Fixed in v3.1.14: a write command
     now holds `flock` on `/var/lock/nft-limiter-switch.lock` (not the engine's lock file: its
     `reapply` takes that one and would wait on the switch), and refuses with the usual
     `{"error":...,"text":...}` reply when `uci changes nft-limiter` is not empty, before
-    staging anything. Only a stub run on the Mac so far.
+    staging anything.
   - The switch ACL grants `file.exec` under `read` as under `write`, so a login given only
     `read` can still switch. The README's setup grants both, so only a hand-made read-only
     login is affected.

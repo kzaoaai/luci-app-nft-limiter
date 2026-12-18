@@ -4,11 +4,9 @@
 		"read": {
 			"uci": [ "nft-limiter", "firewall" ],
 			"file": {
-				"/usr/sbin/nft": [ "exec" ],
-				"/usr/bin/nft-limiter": [ "exec" ],
+				"/usr/libexec/nft-limiter-read": [ "exec" ],
 				"/www/luci-static/resources/nftlimiter/*": [ "read" ],
-				"/www/luci-static/resources/nftctl.js": [ "read" ],
-				"/sbin/ip": [ "exec" ]
+				"/www/luci-static/resources/nftctl.js": [ "read" ]
 			}
 		},
 		"write": {

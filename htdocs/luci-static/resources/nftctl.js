@@ -12,17 +12,16 @@
 // Stamped from the git tag at CI build time (see .github/workflows/build.yml).
 var pkgVersion = '1.6.0';
 var INIT = '/etc/init.d/nft-limiter';
-var NFT_ARGS = ['-j', 'list', 'chain', 'inet', 'fw4', 'custom_qos_enforce'];
+var READ = '/usr/libexec/nft-limiter-read';
 
 return baseclass.extend({
     pkgVersion: pkgVersion,
-    NFT_ARGS: NFT_ARGS,
 
     // Resolve to the raw `nft -j list chain` output, or null if not loaded.
     // For a missing chain nft fails, but cgi-exec still answers 200 with an
     // empty body (it does not pass on the exit code), so check the content.
     probe: function() {
-        return L.resolveDefault(fs.exec_direct('/usr/sbin/nft', NFT_ARGS), null)
+        return L.resolveDefault(fs.exec_direct(READ, ['chain']), null)
             .then(function(out) { return (out && /"chain":/.test(out)) ? out : null; });
     },
 

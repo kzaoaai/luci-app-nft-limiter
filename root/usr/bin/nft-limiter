@@ -111,6 +111,37 @@ _build_iface_set() {
 }
 
 # -----------------------------------------------------------------------
+# _strip0 <digits> -- set $_dec to the number without leading zeros. $(( ))
+#   reads 08 as a bad octal number and 010 as 8, and an arithmetic error
+#   ends the shell (or the subshell the caller runs in); ash has no 10#.
+# -----------------------------------------------------------------------
+_strip0() {
+    _dec="$1"
+    while case "$_dec" in 0?*) true ;; *) false ;; esac; do _dec="${_dec#0}"; done
+}
+
+# -----------------------------------------------------------------------
+# _norm4 <target> -- echo an IPv4 address, CIDR or range with the leading
+#   zeros taken off every number (192.0.2.08/024 -> 192.0.2.8/24); any other
+#   target unchanged. nft reads 192.0.2.08 as a host name, fails to resolve
+#   it and refuses the whole transaction, so a hand-edited target like that
+#   (LuCI refuses them) would stop every rebuild.
+# -----------------------------------------------------------------------
+_norm4() {
+    case "$1" in ''|*[!0-9./-]*) echo "$1"; return ;; esac
+    local t="$1" out="" tok="" c
+    while [ -n "$t" ]; do
+        c="${t%"${t#?}"}"; t="${t#?}"
+        case "$c" in
+            [./-]) _strip0 "$tok"; out="$out$_dec$c"; tok="" ;;
+            *) tok="$tok$c" ;;
+        esac
+    done
+    _strip0 "$tok"
+    echo "$out$_dec"
+}
+
+# -----------------------------------------------------------------------
 # _ip4_to_int <a.b.c.d> -- echo the 32-bit integer value, or return 1 if
 #   the argument is not a dotted-quad IPv4 address.
 # -----------------------------------------------------------------------
@@ -126,8 +157,12 @@ _ip4_to_int() {
     d="$ip"
     for o in "$a" "$b" "$c" "$d"; do
         case "$o" in ''|*[!0-9]*) return 1 ;; esac
-        [ "$o" -le 255 ] || return 1
+        [ "${#o}" -le 3 ] || return 1
+        _strip0 "$o"
+        [ "$_dec" -le 255 ] || return 1
     done
+    _strip0 "$a"; a=$_dec; _strip0 "$b"; b=$_dec
+    _strip0 "$c"; c=$_dec; _strip0 "$d"; d=$_dec
     echo "$(( (a << 24) + (b << 16) + (c << 8) + d ))"
 }
 
@@ -197,6 +232,8 @@ _target_addr_count() {
                 *:*) echo 4294967295 ;;   # IPv6 CIDR: emit last
                 *)
                     case "$pfx" in ''|*[!0-9]*) echo 4294967296; return ;; esac
+                    [ "${#pfx}" -le 3 ] || { echo 4294967296; return; }
+                    _strip0 "$pfx"; pfx=$_dec
                     { [ "$pfx" -ge 0 ] && [ "$pfx" -le 32 ]; } || { echo 4294967296; return; }
                     echo "$(( 1 << (32 - pfx) ))" ;;
             esac ;;
@@ -699,8 +736,11 @@ _collect_dev() {
     _time_and_day_expr "$ts" "$te" "$week"
     [ -n "$_time_expr$_day_expr" ] && always=0
     # A list's specificity is the total of its members' address counts.
-    local t count=0
-    for t in $target; do count=$(( count + $(_target_addr_count "$t") )); done
+    local t n count=0
+    for t in $target; do
+        n=$(_target_addr_count "$t") || n=4294967296
+        count=$(( count + n ))
+    done
     [ -n "$target" ] && \
         printf '%s\t%s\t%s\n' "$count" "$always" "$_cfg_idx" >> "$_order_list"
     _cfg_idx=$((_cfg_idx + 1))
@@ -715,6 +755,7 @@ _emit_device() {
     local target download upload block mac timestart timeend week dl_kb ul_kb t m macs=""
     target=$(uci -q get "${NAME}.@device[${idx}].target")
     [ -z "$target" ] && return 0
+    target=$(for t in $target; do _norm4 "$t"; done)
     download=$(uci  -q get "${NAME}.@device[${idx}].download")
     upload=$(uci    -q get "${NAME}.@device[${idx}].upload")
     block=$(uci     -q get "${NAME}.@device[${idx}].block")
@@ -730,7 +771,7 @@ _emit_device() {
         case " $macs " in *" $m "*) ;; *) macs="${macs:+$macs }$m" ;; esac
     done
     for t in $target; do
-        _ip4_to_int "$t" >/dev/null || continue
+        n=$(_ip4_to_int "$t") || continue
         m=$(_resolve_mac "$t" "")
         [ -n "$m" ] || continue
         case " $macs " in *" $m "*) ;; *) macs="${macs:+$macs }$m" ;; esac
@@ -758,8 +799,11 @@ _emit_device() {
     qrate=$(uci -q get "${NAME}.@device[${idx}].quota_rate")
     _q_name=""; _q_throttle=""; _qe_name=""
     qb=$(awk -v g="${quota:-0}" 'BEGIN { printf "%.0f", g * 1000000000 }')
-    local cnt=0 els
-    for t in $target; do cnt=$(( cnt + $(_target_addr_count "$t") )); done
+    local cnt=0 els n
+    for t in $target; do
+        n=$(_target_addr_count "$t") || n=4294967296
+        cnt=$(( cnt + n ))
+    done
     if [ "$qb" -gt 0 ] 2>/dev/null && [ "${block:-0}" != 1 ] && [ "$cnt" -gt 1 ] \
             && [ "$(uci -q get "${NAME}.@device[${idx}].quota_each")" = 1 ]; then
         # One quota per address: a dynamic set whose elements carry their own
@@ -1043,12 +1087,28 @@ build_chain() {
     : > "$_order_list"
     _cfg_idx=0
     config_foreach _collect_dev device
+    # The emit loop runs in a pipeline's subshell, where a shell error ends
+    # it with every later row unwritten and nft -c still passes the shorter
+    # ruleset (blocks and limits of the lost rows would stop applying). It
+    # writes $_emit_ok only after the last row, so a missing file refuses
+    # the rebuild and the rules in force stay.
+    _emit_ok="/tmp/nft-limiter-emitok.$$"
+    rm -f "$_emit_ok"
     if [ -s "$_order_list" ]; then
-        sort -k1,1n -k2,2n -k3,3n "$_order_list" | while read -r _cnt _always _didx; do
-            _emit_device "$_didx"
-        done >> "$rules_file"
+        sort -k1,1n -k2,2n -k3,3n "$_order_list" | {
+            while read -r _cnt _always _didx; do
+                _emit_device "$_didx"
+            done >> "$rules_file"
+            : > "$_emit_ok"
+        }
+        if [ ! -f "$_emit_ok" ]; then
+            logger -t nft-limiter "rebuild refused: a rule could not be written; the rules in force are unchanged"
+            rm -f "$_order_list" "$_emit_ok" "$rules_file" "$_obj_file" "$_learn_file" \
+                "$_carry_file" "$_tags_new" "${KEYS_FILE}.new"
+            return 1
+        fi
     fi
-    rm -f "$_order_list"
+    rm -f "$_order_list" "$_emit_ok"
     # The unreserved target's two sets, when a rule uses it.
     rm -f "${UNRES_FILE}.new"
     if grep -q "@${OBJ_PREFIX}unres" "$rules_file"; then

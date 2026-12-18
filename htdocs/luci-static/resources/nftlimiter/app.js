@@ -9,6 +9,9 @@
 'require uci';
 'require nftctl';
 
+// The one command a read-only login may run (ACL group luci-app-nft-limiter):
+// it takes `chain`, `neigh`, `stats` and `history <range>` and nothing else.
+var READ = '/usr/libexec/nft-limiter-read';
 var REPO_URL = 'https://github.com/kzaoaai/luci-app-nft-limiter';
 var INSTALL_CMD = 'wget -qO- https://raw.githubusercontent.com/kzaoaai/luci-app-nft-limiter/main/install.sh | sh';
 
@@ -66,7 +69,8 @@ function buildFooter() {
 }
 
 function isIp4(s) {
-    var m = String(s).match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    // No leading zeros: the engine's shell arithmetic reads 08 as octal.
+    var m = String(s).match(/^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/);
     if (!m) return false;
     for (var i = 1; i <= 4; i++) { if (+m[i] > 255) return false; }
     return true;
@@ -242,7 +246,7 @@ function validateTarget(value) {
     if (!value) return true;
     var v = String(value).trim();
     if (v === 'unreserved' || isIp4(v)) return true;
-    var cidr = v.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\/(\d{1,2})$/);
+    var cidr = v.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\/(0|[1-9]\d?)$/);
     if (cidr && isIp4(cidr[1]) && +cidr[2] <= 32) return true;
     var rng = v.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})-(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
     if (rng && isIp4(rng[1]) && isIp4(rng[2]) && ip4ToInt(rng[1]) <= ip4ToInt(rng[2])) return true;
@@ -703,8 +707,8 @@ return view.extend({
             uci.load('nft-limiter'),
             L.resolveDefault(uci.load('firewall'), null),
             network.getNetworks(),
-            L.resolveDefault(fs.exec_direct('/sbin/ip', ['-j', 'neigh', 'show']), null),
-            L.resolveDefault(fs.exec_direct('/usr/bin/nft-limiter', [ 'stats' ]), null)
+            L.resolveDefault(fs.exec_direct(READ, ['neigh']), null),
+            L.resolveDefault(fs.exec_direct(READ, [ 'stats' ]), null)
         ]);
     },
 
@@ -1339,7 +1343,7 @@ return view.extend({
             var loadHistory = function() {
                 var args = [ 'history' ].concat(range === 'custom' && custom ? custom : [ range ]);
                 lastHist = Date.now();
-                return L.resolveDefault(fs.exec_direct('/usr/bin/nft-limiter', args), null)
+                return L.resolveDefault(fs.exec_direct(READ, args), null)
                     .then(function(out) { usage.render(out); });
             };
             var presets = [ [ 'live', _('Live') ], [ 'today', _('Today') ], [ 'yesterday', _('Yesterday') ],
@@ -1373,7 +1377,7 @@ return view.extend({
             poll.add(function() {
                 if (!tableBox.offsetParent) return Promise.resolve();
                 if (range === 'live')
-                    return L.resolveDefault(fs.exec_direct('/usr/bin/nft-limiter', [ 'stats' ]), null)
+                    return L.resolveDefault(fs.exec_direct(READ, [ 'stats' ]), null)
                         .then(function(out) { stats.update(out); });
                 if (Date.now() - lastHist > 60000 && (range !== 'custom' || custom)) return loadHistory();
                 return Promise.resolve();
@@ -1531,8 +1535,8 @@ return view.extend({
             };
             var loadWaste = function() {
                 return Promise.all([
-                    L.resolveDefault(fs.exec_direct('/usr/bin/nft-limiter', [ 'history', 'period' ]), null),
-                    L.resolveDefault(fs.exec_direct('/usr/bin/nft-limiter', [ 'history', 'today' ]), null)
+                    L.resolveDefault(fs.exec_direct(READ, [ 'history', 'period' ]), null),
+                    L.resolveDefault(fs.exec_direct(READ, [ 'history', 'today' ]), null)
                 ]).then(function(r) {
                     var P = null, D = null, PH = null;
                     try { PH = JSON.parse(String(r[0]).split('\n')[0]); P = PH.totals; } catch (e) {}

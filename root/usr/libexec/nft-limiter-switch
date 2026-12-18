@@ -49,7 +49,42 @@ _find() {
     sec=""; want="$1"
     config_load "$NAME"
     config_foreach _find_cb device
+    _index
     [ -n "$sec" ]
+}
+
+# _index -- remember each rule's place among the device sections as _idx_<section>:
+#   the engine numbers its rules by that place (comment dev_<idx>_dl).
+_index_cb() {
+    eval "_idx_$1=$_n"
+    _n=$((_n + 1))
+}
+
+_index() {
+    _n=0
+    config_foreach _index_cb device
+}
+
+# _read_chain -- note whether the limiter is on and read the loaded chain, once,
+#   for _state. A rule that is not in that chain is not blocking, whatever the
+#   uci config says: the limiter may be off, or nft may have refused the rules.
+_read_chain() {
+    _enabled=0; _chain=""
+    /etc/init.d/nft-limiter enabled || return 0
+    _enabled=1
+    _chain=$(nft list chain inet fw4 custom_qos_enforce 2>/dev/null)
+}
+
+# _loaded <section> -- true when the loaded chain blocks for the rule: a plain
+#   drop (no limit) carrying its dev_<idx>_dl|ul comment, one rule a line. A
+#   speed limit's rule has the same comment and drops too, so the comment
+#   alone would call blocked a row whose block the rebuild never loaded.
+_loaded() {
+    local idx
+    eval "idx=\$_idx_$1"
+    [ -n "$idx" ] || return 1
+    printf '%s\n' "$_chain" | grep -E "comment \"dev_${idx}_(dl|ul)6?\"" \
+        | grep -v -e "limit name" -e "limit rate" | grep -q " drop comment "
 }
 
 # _own_name -- give the rule in $sec a section name of its own if it has
@@ -87,7 +122,7 @@ _mins() {
 
 # _state <section> -- print the rule's state as JSON, from the last read
 _state() {
-    local s="$1" id label en block ts te week from to allday now day inwin active text
+    local s="$1" id label en block ts te week from to allday now day inwin active notloaded text
     config_get id "$s" switch_id
     config_get label "$s" comment; [ -n "$label" ] || label="$id"
     config_get en "$s" enable; [ "$en" = 0 ] || en=1
@@ -116,11 +151,19 @@ _state() {
     day=$(date +%u)
     [ "$week" = 0 ] || case ",$week," in *",$day,"*) ;; *) inwin=0 ;; esac
     active=false; [ "$en" = 1 ] && [ "$block" = 1 ] && [ "$inwin" = 1 ] && active=true
+    # Inside its hours the rule has to be in the loaded chain too. Outside
+    # them it is no failure that nothing blocks.
+    notloaded=false
+    if [ "$active" = true ] && { [ "$_enabled" != 1 ] || ! _loaded "$s"; }; then
+        active=false; notloaded=true
+    fi
 
     if [ "$en" = 1 ] && [ "$block" = 1 ]; then
         if [ "$allday" = true ]; then text="$label is blocked all day."
         else text="$label is blocked $ts to $te (allowed $te to $ts)."; fi
-        [ "$active" = true ] && text="$text Blocking right now." || text="$text Not blocking right now."
+        if [ "$active" = true ]; then text="$text Blocking right now."
+        elif [ "$notloaded" = true ]; then text="$text Not blocking right now: the limiter has not loaded this rule."
+        else text="$text Not blocking right now."; fi
     else
         text="$label is not blocked."
     fi
@@ -137,9 +180,18 @@ _list_cb() {
     printf '%s' "$sep"; _state "$1" | tr -d '\n'; sep=","
 }
 
+# reapply returns 0 while the limiter is disabled (it does nothing then), and
+# its status is the engine's: non-zero when nft refused the rules, which stay as
+# they were. Neither may read as a block that is in force.
 _apply() {
     uci commit "$NAME"
-    /etc/init.d/nft-limiter reapply >/dev/null 2>&1 8>&-
+    if ! /etc/init.d/nft-limiter enabled; then
+        # Nothing to unload when the limiter is off, so "off" is done.
+        [ "$cmd" = off ] && return 0
+        _fail "saved, but the limiter is switched off, so nothing was loaded"
+    fi
+    /etc/init.d/nft-limiter reapply >/dev/null 2>&1 8>&- \
+        || _fail "saved, but the limiter did not load it"
 }
 
 # A case pattern matches the whole value. grep matches line by line, so a
@@ -155,7 +207,7 @@ _valid_time() {
 cmd="$1"; name="$2"
 case "$cmd" in
     list)
-        sep=""; config_load "$NAME"; printf '['
+        sep=""; config_load "$NAME"; _index; _read_chain; printf '['
         config_foreach _list_cb device
         printf ']\n'
         exit 0 ;;
@@ -169,6 +221,7 @@ _find "$name" || _fail "unknown switch"
 
 case "$cmd" in
     status)
+        _read_chain
         _state "$sec"
         exit 0 ;;
 esac
@@ -205,4 +258,5 @@ case "$cmd" in
 esac
 _apply
 _find "$name" || _fail "unknown switch"
+_read_chain
 _state "$sec"

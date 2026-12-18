@@ -1,0 +1,54 @@
+#!/bin/sh
+# nft-limiter-read -- the read-only calls LuCI's views make, and nothing else.
+#
+# rpcd's file ACL matches the command's path and ignores its arguments, so
+# granting a read-only login exec of nft, ip or nft-limiter would let it run
+# `nft flush ruleset` or `nft-limiter stop` as root. The `read` group of the
+# ACL (luci-app-nft-limiter.json) is granted this file instead, and this file
+# runs only:
+#
+#   chain                        nft -j list chain inet fw4 custom_qos_enforce
+#   neigh                        ip -j neigh show
+#   stats                        nft-limiter stats
+#   history today|yesterday|7d|period|lastperiod
+#   history <from> <to>          epoch seconds, digits only
+#
+# Anything else prints a usage line to stderr and exits 2. A case pattern
+# matches the whole value, newlines included, so a value with a line break
+# is refused rather than checked line by line. The fixed table and chain names
+# are those of the engine (NFT_TABLE, NFT_CHAIN). Keep this list and the calls
+# in nftctl.js and nftlimiter/app.js together.
+
+_refuse() {
+    echo "nft-limiter-read: usage: chain | neigh | stats | history <range>" >&2
+    exit 2
+}
+
+_epoch() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "${#1}" -le 12 ]
+}
+
+case "$1" in
+    chain)
+        [ $# -eq 1 ] || _refuse
+        exec /usr/sbin/nft -j list chain inet fw4 custom_qos_enforce ;;
+    neigh)
+        [ $# -eq 1 ] || _refuse
+        exec /sbin/ip -j neigh show ;;
+    stats)
+        [ $# -eq 1 ] || _refuse
+        exec /usr/bin/nft-limiter stats ;;
+    history)
+        case "$#:$2" in
+            2:today|2:yesterday|2:7d|2:period|2:lastperiod)
+                exec /usr/bin/nft-limiter history "$2" ;;
+            3:*)
+                _epoch "$2" && _epoch "$3" || _refuse
+                exec /usr/bin/nft-limiter history "$2" "$3" ;;
+        esac
+        _refuse ;;
+esac
+_refuse
