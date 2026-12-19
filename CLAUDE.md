@@ -241,7 +241,13 @@ commit messages; use `192.0.2.x` placeholders.
   dnsmasq not restarted), then install.sh (3.1.14-r1 to 3.1.15-r1): the three files match the
   repo by md5, the same 16 rules before and after, nothing staged, the wrapper `chain` exit 0
   and `flush ruleset` exit 2 through `ubus call file exec`, switch `list` `[]`. The MT7621
-  router stays on v3.1.13 (NL-6, above).
+  router went from v3.1.13 straight to v3.1.15 the same night (install.sh, 34 s; nothing staged
+  first): the three files match the repo by md5, the keep.d file is present, 30 rules, 41
+  sets and 7 classes before and after with every class counter unchanged (the LAN carried
+  about 1.6 KB/s at that hour and no tagging rule counted in 15 s, so the shaper was not seen
+  passing traffic after the upgrade), the redirect filters still point at the shaper, both
+  procd triggers registered, the wrapper and the switch as on the others. NL-6's check (a
+  quota used up by real traffic across a rebuild) is still not seen.
 - install.sh, 2026-12-18 (no release; served from `main`): refuses while uci has staged
   changes (Build, test, release). Tested: `tests/install-guard/run.sh` (fails on the old
   install.sh: it fetched and ran `apk update` with changes staged), and on both Filogic routers
