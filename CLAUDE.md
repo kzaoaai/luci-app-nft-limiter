@@ -236,9 +236,12 @@ commit messages; use `192.0.2.x` placeholders.
   would save. On closer reading that is harmless: adblock-fast commits the same `serversfile`
   itself on a normal start (`update_config`), and the first router has it in its committed
   config, adblock-fast's normal state there; the earlier worry that a saved `serversfile`
-  breaks dnsmasq at boot rested on nothing (a boot with it saved was not watched). It
-  waits for that `uci commit dhcp` (or an adblock-fast restart), since install.sh now refuses
-  (next entry). The MT7621 router stays on v3.1.13 (NL-6, above).
+  breaks dnsmasq at boot rested on nothing (a boot with it saved was not watched). On
+  2026-12-19 `uci commit dhcp` there (`uci show dhcp` and its `config.md5` line unchanged,
+  dnsmasq not restarted), then install.sh (3.1.14-r1 to 3.1.15-r1): the three files match the
+  repo by md5, the same 16 rules before and after, nothing staged, the wrapper `chain` exit 0
+  and `flush ruleset` exit 2 through `ubus call file exec`, switch `list` `[]`. The MT7621
+  router stays on v3.1.13 (NL-6, above).
 - install.sh, 2026-12-18 (no release; served from `main`): refuses while uci has staged
   changes (Build, test, release). Tested: `tests/install-guard/run.sh` (fails on the old
   install.sh: it fetched and ran `apk update` with changes staged), and on both Filogic routers
