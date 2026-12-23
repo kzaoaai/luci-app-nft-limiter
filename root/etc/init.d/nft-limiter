@@ -33,25 +33,76 @@ EXTRA_HELP="        on      Enable the limiter (enable on boot, load rules)
         off     Disable the limiter (disable on boot, remove rules)
         reapply Rebuild the rules now; does nothing while disabled"
 
+# Up to v3.1.4 on/off was a config option, "enabled" in the global section.
+# A config that still holds it (an upgrade from v3.1.4 or older, a restored
+# backup) has it carried over to the boot link once, here, ahead of every
+# check of `enabled`, and removed. Up to v3.1.15 a uci-defaults script did
+# that at install. The package ships no uci-defaults any more: OpenWrt's
+# post-install ends in a bare `uci commit` for a package that has any, and
+# that saves every config's staged changes, other packages' included.
+#
+# The option is read and removed through the file's path. uci then works on
+# the file alone: it reads no staged change and saves none, where a
+# `uci commit nft-limiter` would save whatever is staged for this config.
+# It is removed before the boot link is touched, and the link is left alone
+# when that fails, so this acts at most once and cannot keep undoing an on or
+# off made since. enable and disable go by the /etc/init.d path: at boot this
+# script runs as /etc/rc.d/S99nft-limiter, a name from which rc.common's
+# enable makes broken links and its disable removes none.
+OLD_FLAG="/etc/config/nft-limiter.@nft-limiter[0].enabled"
+# "off" once carry_old_flag has switched the limiter off in this run.
+CARRIED=
+
+carry_old_flag() {
+    local flag
+    flag=$(uci -q get "$OLD_FLAG") || return 0
+    if ! uci -q delete "$OLD_FLAG"; then
+        logger -t nft-limiter "the old 'enabled' option could not be removed from /etc/config/nft-limiter and was ignored: the service's boot setting decides"
+        return 0
+    fi
+    if [ "$flag" = "1" ]; then
+        /etc/init.d/nft-limiter enable
+        logger -t nft-limiter "old option 'enabled 1' carried over: the limiter is enabled"
+    else
+        /etc/init.d/nft-limiter disable
+        CARRIED=off
+        logger -t nft-limiter "old option 'enabled $flag' carried over: the limiter is disabled"
+    fi
+}
+
+# on and off are the user's own word: they drop an old option unread.
 on() {
+    uci -q delete "$OLD_FLAG"
     enable
     start
 }
 
 # Disable first, so a hotplug reapply racing this cannot load the rules again.
 off() {
+    uci -q delete "$OLD_FLAG"
     disable
     nft-limiter stop
 }
 
+# Does nothing while disabled, but for one case: the carry-over has just
+# switched the limiter off, and rules an earlier start loaded must go with it.
 reapply() {
-    enabled || return 0
-    nft-limiter start
+    carry_old_flag
+    if enabled; then
+        nft-limiter start
+    elif [ "$CARRIED" = "off" ]; then
+        nft-limiter stop
+    fi
 }
 
-# Also what LuCI's apply (ucitrack) and procd's config trigger run, so a
-# settings change while disabled must not load the rules.
+# Also what LuCI's apply and procd's config trigger run, so a settings change
+# while disabled must not load the rules.
 start_service() {
+    # LuCI's Settings form cannot create the global section, so a config with
+    # nothing in it gets it back (a uci-defaults script did this up to
+    # v3.1.15, for a file of no bytes; one that uci emptied is a blank line).
+    grep -qs '[^[:space:]]' /etc/config/nft-limiter || { echo "config nft-limiter" > /etc/config/nft-limiter; } 2>/dev/null
+    carry_old_flag
     if enabled; then
         nft-limiter start
     else
@@ -65,7 +116,11 @@ restart() {
 }
 
 service_triggers() {
-    procd_add_reload_trigger 'nft-limiter'
+    # What procd_add_reload_trigger 'nft-limiter' registers, with the script's
+    # path spelled out: that function takes the name from the path the script
+    # was called by, and at a boot whose carry-over has just removed
+    # /etc/rc.d/S99nft-limiter it would register /etc/init.d/S99nft-limiter.
+    procd_add_config_trigger 'config.change' 'nft-limiter' /etc/init.d/nft-limiter reload
     # A reservation added or removed changes what the "unreserved" target
     # covers; unresync rebuilds only when a rule uses it and it changed.
     procd_add_config_trigger 'config.change' 'dhcp' /usr/bin/nft-limiter unresync

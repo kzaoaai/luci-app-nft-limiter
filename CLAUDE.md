@@ -44,14 +44,20 @@ commit messages; use `192.0.2.x` placeholders.
   own wget (uclient-fetch with ustream-mbedtls, 25.12) times out on github.com responses with
   ~5.7 KB of headers, such as the browser link's redirect, while the API's redirect (~2 KB),
   api.github.com and raw.githubusercontent.com work (seen 2026-11-12; a header-size limit in
-  uclient is inferred). If both fail it prints the link and the manual commands. The package's
-  post-upgrade ends in a bare `uci commit` (OpenWrt's default postinst after uci-defaults), which
-  saves whatever the uci CLI has staged in `/tmp/.uci` on that router. So since 2026-12-18
-  install.sh refuses while `uci -q changes` lists anything (it names the configs, never the
-  values), at its start and again before the first package install; `uci commit <config>` or
-  `uci revert <config>`, then run it again. It is served from `main`, so the guard took effect
-  without a release; the package itself still commits, so `apk add`/`opkg install` by hand
-  and LuCI's Software page are not guarded.
+  uclient is inferred). If both fail it prints the link and the manual commands. Up to v3.1.15
+  the package's post-upgrade ended in a bare `uci commit` (the invariant on `/etc/uci-defaults`
+  below), which saved whatever the uci CLI had staged in `/tmp/.uci` on that router. So since
+  2026-12-18 install.sh refuses while `uci -q changes` lists anything (it names the configs,
+  never the values), at its start and again before the first package install;
+  `uci commit <config>` or `uci revert <config>`, then run it again. It is served from `main`,
+  so the guard took effect without a release. v3.1.16 leaves staged changes staged at install
+  (the one commit left on that path, of `firewall` when the engine removes an include from
+  v2.0.0 or older, is skipped while anything is staged for `firewall`). Take the
+  guard out (with `tests/install-guard`, the README's sentence and install.sh's comment) once
+  v3.1.16 is Latest and one install with changes staged has left them staged on a router;
+  that install is by hand (`apk add --allow-untrusted <file>`), since the guard refuses it.
+  Until then `apk add`/`opkg install` by hand and LuCI's Software page still install v3.1.15
+  unguarded.
 - Checks: `dash -n` and `ssh <router> 'sh -n' <` for shell; `node --check` for JS. Dry-run
   the engine against a router's live config: copy `nft-limiter` with `nft -f` → `nft -c -f`,
   `/var/run/nft-limiter.` → `/tmp/…`, the tc calls stubbed, and run `build_chain`
@@ -69,6 +75,20 @@ commit messages; use `192.0.2.x` placeholders.
   `dash tests/install-guard/run.sh` runs install.sh with its `/tmp` moved into a work directory
   and stub `uci`, `apk`, `curl` and `wget`: refused with changes staged at the start (nothing
   fetched) or by the first install (nothing installed), installs when clean.
+  `dash tests/old-flag/run.sh` runs the init script under a stand-in for rc.common with stub
+  `uci`, `logger` and engine: the old-option carry-over from every entry point, for each
+  value, through `on` and `off`, with a removal that fails, and from the boot link's name;
+  the triggers a start registers; an emptied config. The stand-in has rc.common's command
+  list, so a verb dropped from `EXTRA_COMMANDS` fails it. It also checks that nothing is
+  shipped under `/etc/uci-defaults` (in `root/` or by the Makefile), that `po/` has no
+  language, and that every `uci commit` in `root/` names its config.
+  `dash tests/old-flag/on-router.sh | ssh <router> 'sh -s'` runs the carry-over with the
+  router's own rc.common, procd.sh, uci and flock in a scratch root under `/tmp`
+  (`IPKG_INSTROOT`), with `ubus`, `logger` and the engine stubbed, and compares the router's
+  own boot links (names and targets), config, staged changes (by content) and procd entry
+  before and after. Give the ssh a time limit: a nested init call that waited on procd's lock
+  would never return. The script probes for that first, without waiting, and stops if a
+  child shell does not get the lock from its parent.
 - **A test on the maintainer's routers is not a stock test unless busybox's tools are
   forced.** Those routers have gawk and GNU sed as `awk` and `sed`; a stock install has
   busybox's. Put `awk() { busybox awk "$@"; }` and `sed() { busybox sed "$@"; }` at the top
@@ -80,8 +100,75 @@ commit messages; use `192.0.2.x` placeholders.
   service switch, System > Startup and `rc init` only flip the boot link and call
   start/stop, so a second switch drifts: up to v3.1.4 the UCI `enabled` flag also had to be 1,
   and HA "on" left the limiter showing on with no rules. `start_service` still gates on the
-  link because LuCI apply (ucitrack) and procd's config trigger call it. The uci-defaults
-  script `nft-limiter-master` carries an old flag over once and deletes it.
+  link because LuCI's apply reaches it through procd's config trigger. An old flag still in
+  the config is carried over to the boot link once and removed, by `carry_old_flag` in the
+  init script (next invariant).
+- **The package ships nothing under `/etc/uci-defaults`, and has no translation** (since
+  v3.1.16). OpenWrt's `default_postinst` (24.10, 25.12 and main alike) runs a bare
+  `uci commit` whenever the installed package's file list has a line under
+  `/etc/uci-defaults/`, whether or not a script ran, and that saves every config's changes
+  staged in `/tmp/.uci`, other packages' included (LuCI's unsaved changes are kept per session
+  under `/var/run/rpcd` and are not touched). Up to v3.1.15 two such scripts did this at every
+  install and upgrade. A `po/<language>` directory would bring it back: luci.mk builds a
+  `luci-i18n-*` package for each, with a uci-defaults file of its own.
+  Where what the scripts did went: the `chmod` was redundant (git's modes carry into the
+  package); the ucitrack entry was dead (luci-base's ucitrack reads only
+  `/usr/share/ucitrack/*.json` and skips procd services; LuCI's apply sends `config.change` to
+  procd, which the init script's reload trigger takes; an old `/etc/config/ucitrack` entry is
+  left on routers and read by nothing); the empty-config guard is the first line of
+  `start_service` (LuCI's Settings form cannot create the global section; a package install
+  or upgrade calls `start`, and so does a boot with the limiter on), and it now takes a file
+  with nothing but white space as empty, since a config whose sections were all deleted
+  through uci is one blank line, which the old `-s` test let pass; the old-flag carry-over
+  is `carry_old_flag` in the init script, called by `start_service` and `reapply` ahead of
+  `enabled`, and `on` and `off` drop the flag unread. Both are in the init script because no
+  install-time hook fits: the Makefile's post-install text runs after the service's start
+  under apk (25.12) and before it under opkg (24.10), and never on a router flashed with an
+  image that has the package built in. The Makefile is as it was (its post-install text is
+  the one `rm -f /tmp/luci-*`), so the built package differs from v3.1.15's by the two
+  scripts and the init script alone.
+  Three things in `carry_old_flag` are deliberate. It reads and removes the option through
+  the file's path (`uci -q get /etc/config/nft-limiter.@nft-limiter[0].enabled`): libuci
+  loads a package named by an absolute path without any staged change and writes the file
+  directly, staging and flushing nothing, where `uci commit nft-limiter` saves whatever is
+  staged for the config and `-t` does not help (`/tmp/.uci` stays on the search path). Such a
+  path must hold no dot (the CLI splits its argument at dots), and the write goes through a
+  temp file in `/etc/config`. It removes the option before it touches the boot link, and
+  leaves the link alone when the removal fails, so it acts at most once and cannot keep
+  undoing a later on or off. And it calls `/etc/init.d/nft-limiter enable|disable` by path:
+  at boot the script runs as `/etc/rc.d/S99nft-limiter` and rc.common takes the name from
+  that path, so its `disable` removes nothing and its `enable` makes
+  `S99nft-limiter -> ../init.d/S99nft-limiter` and `K10S99nft-limiter`. The nested call does
+  not wait on procd's lock (fd 1000 is inherited; the engine's `init enabled` nests the same
+  way at every start).
+  Two more things follow from carrying over while the service runs. `reapply` does nothing
+  while disabled, except right after its own carry-over switched the limiter off (`CARRIED`):
+  then it runs the engine's `stop`, so rules loaded before it do not stay in force with the
+  service off. And `service_triggers` registers the config reload trigger with
+  `/etc/init.d/nft-limiter` spelled out: `procd_add_reload_trigger` takes the name from the
+  path the script was called by, and a boot whose carry-over has just removed
+  `/etc/rc.d/S99nft-limiter` registered `/etc/init.d/S99nft-limiter reload`, a file that
+  does not exist (seen with a router's procd.sh, the line broken on purpose).
+  Accepted: the engine's own `start` (`nft-limiter start|add|del`, `unresync`) checks only the
+  boot link and does not carry the flag over. What runs at boot, at an upgrade or from LuCI
+  goes through the init script, with one exception: a firewall `script` include left by
+  v2.0.0 or older runs the engine when the firewall starts, ahead of S99. A router
+  sysupgraded with its config straight from such a version, option 0 and service enabled, to
+  an image with this package built in therefore has the rules loaded from the firewall's
+  start until the first `reapply` (WAN up) or S99, which carry the 0 over and remove them
+  (read, not run; the uci-defaults script disabled the service before the firewall started).
+  An option with an empty value is none: uci does not load it, so nothing is carried and the
+  line stays, as with the old script. A `set` of the option still staged in `/tmp/.uci`
+  survives the removal and returns it at a later `uci commit nft-limiter`, to be carried over
+  again at the next start. The file is rewritten from the copy uci loaded a moment before, so
+  a commit by another process landing in those milliseconds would be lost (once per router,
+  at the carry-over).
+  Read in base-files, luci.mk, rpcd and uci 2025.12.02; seen with the real uci, rc.common
+  and procd.sh on two 25.12 routers (`tests/old-flag/on-router.sh`). 24.10 pins uci 16ff0bad:
+  between that commit and 25.12's only `blob.c`, four lines of `libuci.c` (`uci_set_conf2dir`)
+  and build and test files differ; its rc.common is the same file and its procd.sh differs
+  by one unrelated line. So what ran on those routers is what 24.10 ships, but no 24.10
+  router was used.
 - **cgi-exec answers 200 with an empty body when the command fails** (it drops the exit
   code), so `fs.exec_direct` output must be checked for content, never for null:
   `nftctl.probe()` returns null unless the output holds a chain.
@@ -201,6 +288,51 @@ commit messages; use `192.0.2.x` placeholders.
 
 ## Current state
 
+- Not released yet, to be v3.1.16 (2026-12-23): **installing the package no longer saves
+  other packages' staged uci changes.** The two uci-defaults scripts are gone and nothing is
+  shipped there, so OpenWrt's post-install no longer ends in a bare `uci commit` (the
+  invariant on `/etc/uci-defaults` has the mechanism and where each thing the scripts did
+  went). The Makefile is unchanged. What changes for a user: an old `enabled` option is
+  carried over at the first `start` or `reapply` after an upgrade, not at install (a package
+  upgrade calls `start` at once, so there it is the same moment); `on` and `off` drop it
+  unread; and on a fresh install over a kept config that still says `enabled 0` the limiter
+  now stays off (the old order ran the carry-over first and the package's `enable` after it).
+  Reviewed twice before any release, each finding checked by a second reader. First pass,
+  five readers, 13 findings, none above minor. Fixed from it: a `reapply` that carried an
+  "off" over left loaded rules in force; a boot that carried one over registered the reload
+  trigger for a file that does not exist; the empty-config guard had been moved to the
+  Makefile's post-install text, which never runs on a router flashed with the package built
+  in (it is in `start_service`, and the Makefile change was dropped); wording that said the
+  install commits nothing. Left as it is: the firewall-include window in the invariant.
+  Second pass, three readers on those fixes, six findings, none above minor: the guard now
+  also takes a config of one blank line as empty, and four gaps in the tests are closed.
+  Tested: `tests/old-flag/run.sh` (186 checks; 35 deliberately broken variants of the init
+  script, the engine, the Makefile and the tree each fail it), the other four suites,
+  `dash -n`. And `tests/old-flag/on-router.sh` on a Filogic router (25.12.6, with its gawk
+  and GNU sed and again with busybox's forced) and an MT7621 (25.12.7, busybox's forced), 38
+  checks each: with `enabled 0` in the file and `enabled=1` staged, a boot from the link's
+  name disabled the service, left no link, left the staged lines as they were and registered
+  the reload trigger for `/etc/init.d/nft-limiter`; an option with an empty value was not
+  carried; a config with no bytes, and one emptied through uci, got its section back; the
+  routers' own boot links, config, staged changes and procd entry were the same before and
+  after. Two broken variants (the old trigger line, `reapply` without its stop) failed it on
+  the Filogic router.
+  **Not yet done:** a build (CI has not run on this change), an install of the built package
+  with changes staged, a real upgrade from v3.1.4 or older, 24.10 with opkg, an image build
+  and a sysupgrade with the package built in (the last three read only). install.sh's guard
+  stays until the install is seen on a router.
+  **Open, older than this change, found by the reviews and not fixed:** the engine's lock and
+  procd's are taken in opposite orders. `nft-limiter unresync` (the dhcp hotplug hook and
+  the dhcp config trigger) holds the engine's lock, and when the lists changed its `start`
+  runs `/etc/init.d/nft-limiter enabled`, which waits for procd's lock; a `reapply` or a
+  config reload at that moment holds procd's lock and waits for the engine's. Neither wait
+  has a time limit, so both hang, and every later init call behind them. Read in the engine
+  and procd.sh; one reviewer reports it reproduced with both in a stub harness; never seen
+  on a router. It needs an `unreserved` rule and a list change during another rebuild's
+  start. The fix would be for the engine's `start` to test the boot link itself
+  (`/etc/rc.d/S99nft-limiter`) and not run the init script. Smaller, same age: the package's
+  post-install does not reload rpcd (install.sh restarts it; `apk add` by hand does not),
+  and it ends in `rm -f /tmp/luci-*`, which fails if a directory matches.
 - v3.1.15 (2026-12-18): fixes NL-1, NL-2, NL-8 and LV-10 of the 2026-12-13 review.
   **A target with leading zeros no longer breaks rebuilds.** `$(( ))` reads `08` as a bad octal
   number and ends the shell: a `/08` prefix ended every rebuild (NL-1), and a zero-padded octet
