@@ -89,10 +89,29 @@ commit messages; use `192.0.2.x` placeholders.
   before and after. Give the ssh a time limit: a nested init call that waited on procd's lock
   would never return. The script probes for that first, without waiting, and stops if a
   child shell does not get the lock from its parent.
+  `dash tests/lock-order/run.sh` sources the engine as `engine-input` does, with the init
+  script's path pointed at a stub that logs: the engine runs no init script from `start`,
+  `status` or `unresync`, names the boot links by the init script's `START` and `STOP`, and
+  builds only with both links there (sixteen states). It also reads the engine: no line of
+  code names `/etc/init.d` or `/etc/rc.d` but the two boot links, none names a service
+  manager, and the lock at its foot is word for word what the test holds, so a command added
+  to the ones that go without the lock fails it. A path put together from parts would get
+  past that reading. `dash tests/lock-order/on-router.sh [engine file] | ssh <router>
+  'sh -s'` shows the waits with the router's own rc.common, procd.sh and flock in a scratch
+  root, and never waits itself: a `flock` ahead in PATH asks without waiting, logs which lock
+  was not free and whether the other was held, and lets the caller go on. It also compares
+  the engine's reading of the boot links with rc.common's `enabled` for the same sixteen
+  states. Given the v3.1.15 engine it fails with `waits for procd's lock, the engine's lock
+  held`.
 - **A test on the maintainer's routers is not a stock test unless busybox's tools are
   forced.** Those routers have gawk and GNU sed as `awk` and `sed`; a stock install has
   busybox's. Put `awk() { busybox awk "$@"; }` and `sed() { busybox sed "$@"; }` at the top
   of the script sent to the router, run it both ways, and say which tools a result came from.
+  Those functions reach the sent script's own lines only. A script it starts as a process of
+  its own (the engine or the init script in an on-router test) takes its tools from PATH: give
+  it wrappers there (`exec busybox awk "$@"`), as `tests/lock-order/on-router.sh` does for
+  awk, sed and grep and `tests/old-flag/on-router.sh` for grep, the one of the three the
+  init script uses.
 
 ## Invariants (the code does not say why)
 
@@ -139,8 +158,7 @@ commit messages; use `192.0.2.x` placeholders.
   at boot the script runs as `/etc/rc.d/S99nft-limiter` and rc.common takes the name from
   that path, so its `disable` removes nothing and its `enable` makes
   `S99nft-limiter -> ../init.d/S99nft-limiter` and `K10S99nft-limiter`. The nested call does
-  not wait on procd's lock (fd 1000 is inherited; the engine's `init enabled` nests the same
-  way at every start).
+  not wait on procd's lock: fd 1000 is inherited (next invariant).
   Two more things follow from carrying over while the service runs. `reapply` does nothing
   while disabled, except right after its own carry-over switched the limiter off (`CARRIED`):
   then it runs the engine's `stop`, so rules loaded before it do not stay in force with the
@@ -169,6 +187,39 @@ commit messages; use `192.0.2.x` placeholders.
   and build and test files differ; its rc.common is the same file and its procd.sh differs
   by one unrelated line. So what ran on those routers is what 24.10 ships, but no 24.10
   router was used.
+- **The engine never runs the init script** (since v3.1.16): two locks, one order. A procd
+  init script (`USE_PROCD`, as this package's is) holds procd's lock on its service for as
+  long as it runs, whatever the command: procd.sh takes it when rc.common loads it (`flock`
+  on fd 1000, `/var/lock/procd_nft-limiter.lock`), for `enabled` too. The init script runs the
+  engine under that lock, and the engine holds its own (fd 9, `/var/lock/nft-limiter.lock`)
+  for every command but `status` and `stats`. Up to v3.1.15 the engine's `start` asked
+  `/etc/init.d/nft-limiter enabled` under its own lock. Started by the init script that was
+  harmless: the engine inherits fd 1000, so the nested call had procd's lock at once. Started
+  without one (`unresync` from procd's dhcp trigger or the dhcp hotplug, `nft-limiter
+  start|add|del` from a shell) it waited for procd's lock, while a start, reload or reapply
+  in flight held that lock and waited for the engine's. Neither wait has a time limit, so
+  both hung for good, and every later init call behind them. Now `_boot_enabled` in the
+  engine reads the two boot links itself, exactly as rc.common's `enabled` does: `-L` on
+  `/etc/rc.d/S99nft-limiter` and on `/etc/rc.d/K10nft-limiter` (a dangling link counts, a
+  file does not). The numbers are the init script's `START` and `STOP`;
+  `tests/lock-order/run.sh` fails if they part. `status` uses it too, so it no longer waits
+  behind a rebuild. The order left is the switch's lock (`nft-limiter-switch.lock`, held
+  while the switch calls the init script), then procd's, then the engine's, and nothing
+  under a later one asks for an earlier one. The engine's own `start` still does not carry
+  an old `enabled` option over (previous invariant, Accepted).
+  What the old call gave and this does not: the reading is no longer serialised with an
+  `enable` in flight. rc.common's `enable` replaces each link with `ln -sf` (busybox unlinks,
+  then links), so an engine with no init script above it can read a service that is being
+  enabled again as off for an instant, and skip that rebuild. Every `enable` this package
+  makes is followed by a start, and an `unresync` that skipped leaves its lists file as it
+  was and rebuilds at the next lease event or dhcp change (read, not run; left as it is).
+  Read in rc.common and procd.sh of 24.10 and 25.12 (the same `enabled` and `procd_lock` in
+  both); both waits seen with a 25.12 router's own rc.common, procd.sh and flock in a scratch
+  root (`tests/lock-order/on-router.sh`, which asks for each lock without waiting). The hang
+  itself was never run on a router, and none was ever reported from one. It needs a start,
+  reload or reapply in flight and, at that moment, either an `nft-limiter start|add|del` from
+  a shell or an `unresync` that rebuilds, which takes a rule with the `unreserved` target and
+  a change of its lists.
 - **cgi-exec answers 200 with an empty body when the command fails** (it drops the exit
   code), so `fs.exec_direct` output must be checked for content, never for null:
   `nftctl.probe()` returns null unless the output holds a chain.
@@ -321,18 +372,28 @@ commit messages; use `192.0.2.x` placeholders.
   with changes staged, a real upgrade from v3.1.4 or older, 24.10 with opkg, an image build
   and a sysupgrade with the package built in (the last three read only). install.sh's guard
   stays until the install is seen on a router.
-  **Open, older than this change, found by the reviews and not fixed:** the engine's lock and
-  procd's are taken in opposite orders. `nft-limiter unresync` (the dhcp hotplug hook and
-  the dhcp config trigger) holds the engine's lock, and when the lists changed its `start`
-  runs `/etc/init.d/nft-limiter enabled`, which waits for procd's lock; a `reapply` or a
-  config reload at that moment holds procd's lock and waits for the engine's. Neither wait
-  has a time limit, so both hang, and every later init call behind them. Read in the engine
-  and procd.sh; one reviewer reports it reproduced with both in a stub harness; never seen
-  on a router. It needs an `unreserved` rule and a list change during another rebuild's
-  start. The fix would be for the engine's `start` to test the boot link itself
-  (`/etc/rc.d/S99nft-limiter`) and not run the init script. Smaller, same age: the package's
-  post-install does not reload rpcd (install.sh restarts it; `apk add` by hand does not),
-  and it ends in `rm -f /tmp/luci-*`, which fails if a directory matches.
+  **Also in it: the lock-order hang the reviews found** (older than this change; the
+  invariant "The engine never runs the init script" has the mechanism). The engine's `start`
+  and `status` read the boot links themselves and no longer run the init script. Tested:
+  `tests/lock-order/run.sh` (57 checks, 37 of which fail on the v3.1.15 engine; 30
+  deliberately broken variants of the engine and the init script each fail it), the other
+  five suites, and `tests/lock-order/on-router.sh` on a Filogic router (25.12.6, its harness
+  with the router's own tools and again with busybox's forced) and an MT7621 (25.12.7,
+  busybox's forced), 30 checks each, the engine and the init script on busybox's awk, sed and
+  grep throughout: with procd's lock held elsewhere, the engine's `unresync`, `start`, `add`
+  and `status` asked for no lock but their own; with the engine's lock held elsewhere, the
+  init script's `reapply` and `start` asked for it with procd's held, and the engine's own
+  `unresync` asked for it and for no other; and for sixteen states of the two boot links the
+  engine read what that router's rc.common answered (on in four). Given the v3.1.15 engine
+  five checks fail on both routers, four with `waits for procd's lock, the engine's lock
+  held`. Reviewed by four readers, each finding checked by a second: seven findings, none
+  above minor, six of them in the tests and the wording (the lock check in `run.sh` now holds
+  the lock's text, and its reading covers `/etc/rc.d` and service managers), one accepted
+  (the reading is not serialised with an `enable` in flight, in the invariant). Not run: the
+  hang itself, two real processes each waiting for the other.
+  Open, same age, not fixed: the package's post-install does not reload rpcd (install.sh
+  restarts it; `apk add` by hand does not), and it ends in `rm -f /tmp/luci-*`, which fails
+  if a directory matches.
 - v3.1.15 (2026-12-18): fixes NL-1, NL-2, NL-8 and LV-10 of the 2026-12-13 review.
   **A target with leading zeros no longer breaks rebuilds.** `$(( ))` reads `08` as a bad octal
   number and ends the shell: a `/08` prefix ended every rebuild (NL-1), and a zero-padded octet

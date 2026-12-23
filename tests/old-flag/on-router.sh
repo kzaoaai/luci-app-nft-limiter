@@ -73,8 +73,9 @@ echo "uci \$*" >> "$R/calls"
 [ -e "$R/delete-fails" ] && [ "\$2" = "delete" ] && exit 1
 exec $UCI -c "$R/etc/config" -t "$R/save" "\$@"
 EOF
-# The engine asks the init script whether the service is enabled, as the
-# real one does: a second init script inside the first.
+# This engine asks the init script whether the service is enabled: a second
+# init script inside the first, as the carry-over's enable and disable are.
+# (The real engine did that up to v3.1.15; it reads the boot links itself now.)
 cat > "$R/bin/nft-limiter" <<EOF
 #!/bin/sh
 if "$R/etc/init.d/nft-limiter" enabled < /dev/null; then e=on; else e=off; fi

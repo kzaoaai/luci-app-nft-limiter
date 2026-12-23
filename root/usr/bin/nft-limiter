@@ -1235,9 +1235,25 @@ build_chain() {
 # -----------------------------------------------------------------------
 # Main commands
 # -----------------------------------------------------------------------
+# On/off is the service's boot enable (see /etc/init.d/nft-limiter). This
+# is rc.common's `enabled` for that script, both links as it tests them,
+# read here and never asked of the script. A procd init script, as that
+# one is, waits for procd's lock on its service at every call, `enabled`
+# too, and its start, reload and reapply hold that lock while they wait
+# for this script's (the flock at the foot of this file). Asked from under
+# this lock, by an engine that no init script had started (an `unresync`
+# from procd's dhcp trigger or the dhcp hotplug, a `start` from a shell),
+# the two were taken in opposite orders and both sides hung for good,
+# every later init call behind them. The numbers are START and STOP in
+# the init script.
+BOOT_START="/etc/rc.d/S99nft-limiter"
+BOOT_STOP="/etc/rc.d/K10nft-limiter"
+_boot_enabled() {
+    [ -L "$BOOT_START" ] && [ -L "$BOOT_STOP" ]
+}
+
 start() {
-    # On/off is the service's boot enable (see /etc/init.d/nft-limiter).
-    /etc/init.d/nft-limiter enabled || return 0
+    _boot_enabled || return 0
     check_firewall_hook
     build_chain
 }
@@ -1263,7 +1279,7 @@ stop() {
 
 status() {
     echo "=== nft-limiter status ==="
-    printf 'Enabled : %s\n' "$(/etc/init.d/nft-limiter enabled && echo 1 || echo 0)"
+    printf 'Enabled : %s\n' "$(_boot_enabled && echo 1 || echo 0)"
     echo ""
     echo "=== ${NFT_CHAIN} chain ==="
     nft list chain inet "${NFT_TABLE}" "${NFT_CHAIN}" 2>/dev/null || echo "(chain not loaded)"
