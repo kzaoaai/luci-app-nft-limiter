@@ -402,6 +402,29 @@ commit messages; use `192.0.2.x` placeholders.
   Open, same age, not fixed: the package's post-install does not reload rpcd (install.sh
   restarts it; `apk add` by hand does not), and it ends in `rm -f /tmp/luci-*`, which fails
   if a directory matches.
+- A used-up quota seen across a rebuild, 2026-12-23 (no release; NL-6's check, on the MT7621
+  router): **the v3.1.8 fix holds for a quota used up by traffic.** The router was running
+  v3.1.13 (the engine by md5). A throwaway rule was appended to the config file: one unused
+  LAN address, quota `0.001024` (1 024 000 bytes, a multiple of 1024, so nft prints it with a
+  unit), block, no speeds. After the rebuild the quota read `over 1000 kbytes`. A virtual
+  client at that address (a veth pair, one end in the LAN bridge, the other in a network
+  namespace) pinged the gateway beyond the WAN port with 1400-byte packets until the quota
+  read `over 1000 kbytes used 1000 kbytes`, which the v3.1.7 reader would have carried as
+  1000 bytes; 5 of 5 pings were then lost. `nft-limiter reapply` seeded
+  `over 1024000 bytes used 1024000 bytes`, the live quota read `used 1000 kbytes` again, 8 of
+  8 pings were lost and the upload drop rule's counter went from 13 to 21 packets. The
+  router's four other quotas were carried to the byte at each of the three rebuilds (9 to
+  10 s each). Removed afterwards by restoring the config file (same md5 and mtime) and a
+  third rebuild: 98 rule lines and 7 classes, as before. The traffic was a virtual client's:
+  a household rule that runs out and then meets a rebuild is still not seen (none of that
+  router's quotas ran out in the week before).
+  Seen there, not fixed: **a rebuild never deletes the `nftlim_v6_*` set of a MAC that left
+  the config.** The test rule's address had no reservation and no lease, so the engine took
+  its MAC from the neighbour table and made the set; the rebuild without the rule left it in
+  the table, empty and unreferenced (41 sets before the test, 42 after; deleted by hand).
+  Rebuilds keep those sets on purpose (Invariants) and `stop` deletes them all, so one stays
+  until a `stop` or until the table is deleted. Whether a firewall reload removes it was not
+  checked.
 - v3.1.15 (2026-12-18): fixes NL-1, NL-2, NL-8 and LV-10 of the 2026-12-13 review.
   **A target with leading zeros no longer breaks rebuilds.** `$(( ))` reads `08` as a bad octal
   number and ends the shell: a `/08` prefix ended every rebuild (NL-1), and a zero-padded octet
@@ -448,7 +471,8 @@ commit messages; use `192.0.2.x` placeholders.
   about 1.6 KB/s at that hour and no tagging rule counted in 15 s, so the shaper was not seen
   passing traffic after the upgrade), the redirect filters still point at the shaper, both
   procd triggers registered, the wrapper and the switch as on the others. NL-6's check (a
-  quota used up by real traffic across a rebuild) is still not seen.
+  quota used up by real traffic across a rebuild) was not seen then; it was on 2026-12-23
+  (above).
 - install.sh, 2026-12-18 (no release; served from `main`): refuses while uci has staged
   changes (Build, test, release). Tested: `tests/install-guard/run.sh` (fails on the old
   install.sh: it fetched and ran `apk update` with changes staged), and on both Filogic routers
@@ -466,7 +490,8 @@ commit messages; use `192.0.2.x` placeholders.
   files match the repo by md5, the keep.d file is present, and the one router counted
   before had the same number of limit and quota rules after (16). The MT7621 router still
   runs v3.1.13, held for its used-up-quota check (NL-6: saving the history when a quota is
-  first used up waits for that too).
+  first used up waits for that too). The check was seen on 2026-12-23 (above), so NL-6 no
+  longer waits for it.
 - v3.1.13 (2026-11-29; before the release, installed by hand on one router): **a rebuild no
   longer takes the shaper down.** Up to v3.1.12 `_tc_apply` deleted the IFB root qdisc and
   added every class again, and `_tc_attach` deleted and re-added every redirect filter on
@@ -693,7 +718,8 @@ commit messages; use `192.0.2.x` placeholders.
   kbytes`, from which the v3.1.7 reader takes 1953125 and the fix 2000000000. The report
   limit was read in kernels 6.6 and 6.12. The patched engine then ran one real rebuild on
   that MT7621: its three quotas' use was carried unchanged, the seeds written in bytes.
-  Not yet seen on a router: a quota used up by real traffic, across a rebuild.
+  Seen on a router on 2026-12-23, with a virtual client's traffic (its entry above): a
+  quota used up, across a rebuild.
   Also: **a seed above the quota no longer fails the rebuild.** The seeds were not limited
   to the quota, and the kernel refuses `used` above `over`. With a seed from the history
   (boot, or a start after a stop) in a period in which the quota was used up, no rules
