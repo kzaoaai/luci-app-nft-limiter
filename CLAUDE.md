@@ -368,10 +368,18 @@ commit messages; use `192.0.2.x` placeholders.
   routers' own boot links, config, staged changes and procd entry were the same before and
   after. Two broken variants (the old trigger line, `reapply` without its stop) failed it on
   the Filogic router.
-  **Not yet done:** a build (CI has not run on this change), an install of the built package
-  with changes staged, a real upgrade from v3.1.4 or older, 24.10 with opkg, an image build
-  and a sysupgrade with the package built in (the last three read only). install.sh's guard
-  stays until the install is seen on a router.
+  Test build of that commit (CI on `main`, placeholder version 1.6.0-r1; the two packages
+  read on a Mac, not installed anywhere): the 25.12 apk and the 24.10 ipk list the files
+  v3.1.15's list, less the two `/etc/uci-defaults` scripts (and, in the ipk, that folder's
+  own entry), and their install scripts are the same text. The file list the
+  apk ships for itself (`/lib/apk/packages/luci-app-nft-limiter.list`, the one
+  `default_postinst` reads) has 15 lines and none under `/etc/uci-defaults/`; v3.1.15's has
+  those two. The init script and the engine inside both are the commit's, byte for byte.
+  The lock fix below is not in that build.
+  **Not yet done:** an install of the built package with changes staged, a real upgrade
+  from v3.1.4 or older, 24.10 with opkg, an image build and a sysupgrade with the package
+  built in (the last three read only). install.sh's guard stays until the install is seen
+  on a router.
   **Also in it: the lock-order hang the reviews found** (older than this change; the
   invariant "The engine never runs the init script" has the mechanism). The engine's `start`
   and `status` read the boot links themselves and no longer run the init script. Tested:
