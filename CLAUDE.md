@@ -288,7 +288,7 @@ commit messages; use `192.0.2.x` placeholders.
   `root/lib/upgrade/keep.d/luci-app-nft-limiter` holds `/etc/nft-limiter.hist.tgz` (the usage
   history, used-up quotas included), which a stock sysupgrade used to drop (NL-5).
 - **The history is copied to flash at day close, at `stop`, and when a quota is first used up**
-  (the last since NL-6, 2026-12-24). A quota with no live object is seeded from the history
+  (the last since v3.1.17). A quota with no live object is seeded from the history
   (`_quota_used`, `_quota_used_addrs`), and what is in RAM is gone after a power cut or a
   reboot that runs no `stop`. So a quota used up since the last copy came back with room, a
   daily one almost whole and a billing-period one short by that day's use, and its devices had
@@ -384,30 +384,31 @@ commit messages; use `192.0.2.x` placeholders.
 
 ## Current state
 
-- NL-6, 2026-12-24 (no release; run live on one router, then taken off): **the usage history is
-  also copied to flash when a quota is first used up** (the invariant on the three saves has
-  the mechanism and what it leaves open). Until now the copy was written at day close and at
-  `stop` only, so after a power cut a quota used up since then was seeded from a copy in which
-  it still had room. With it: `_hist_save` removes a partial `.new` file and logs a line when a
-  write fails (it left the file and said nothing); the Settings text and the README name the
-  third save, and the Settings text no longer says the copy is "a few hundred kB at most" (the
-  sizes below).
+- v3.1.17 (2026-12-24): **the usage history is also copied to flash when a quota is first used
+  up** (NL-6), **and a new copy is synced before it replaces the last one** (the invariant on
+  the three saves has the mechanism and what it leaves open). Until now the copy was written at
+  day close and at `stop` only, so after a power cut a quota used up since then was seeded from
+  a copy in which it still had room. With it: `_hist_save` removes a partial `.new` file and
+  logs a line when a write fails (it left the file and said nothing); the Settings text and the
+  README name the third save, and the Settings text no longer says the copy is "a few hundred
+  kB at most" (the sizes below).
   Tested: `tests/quota-full/run.sh`, 80 checks before the sync below was added, on a Mac (dash,
   macOS awk and sed, bsdtar) and in a scratch folder under `/tmp` on an MT7621 (25.12.7) and a
   Filogic router (25.12.6), on each under busybox ash and tar, once with the router's gawk and
   GNU sed, grep and sort and once with busybox's of all four, put ahead in PATH (21 to 27 s on
   the MT7621, 4 s on the other). The v3.1.16 engine failed 41 of those checks on all three
-  machines. With the sync there are 90, run on the Mac only: v3.1.16's engine fails 47, and 25
-  deliberately broken variants of the engine each fail it: units ignored (run on both routers
-  too, with the same one failure), a save at every snapshot, no save, no guard for a boot, the
-  flash switch not read, two writes at day close or at `stop`, the quotas read after the
-  counters, no second reading after the rollover, the per-device sets left out, the list kept
-  outside the copy, a partial file left, no sync, the sync after the rename, a failed sync
-  ignored, no fallback, and others. The other five suites, `dash -n` and `node --check` pass.
-  For the router runs `nft`, `tc`, `uci`, `ubus` and `logger` in PATH were stubs that log and
-  fail, under the suite's own; only the interface lookup of `_build_iface_set` reached one. The
-  routers' limiter rules, config, flash copy, boot links and staged changes were the same
-  before and after each run.
+  machines. With the sync there are 90, all passing on the same three machines (19 to 21 s and
+  4 to 5 s on the routers), where an engine without the sync fails 4. v3.1.16's engine fails 47
+  of them on the Mac, and 25 deliberately broken variants of the engine each fail it: units
+  ignored (run on both routers too, with the same one failure), a save at every snapshot, no
+  save, no guard for a boot, the flash switch not read, two writes at day close or at `stop`,
+  the quotas read after the counters, no second reading after the rollover, the per-device sets
+  left out, the list kept outside the copy, a partial file left, no sync, the sync after the
+  rename, a failed sync ignored, no fallback, and others. The other five suites, `dash -n` and
+  `node --check` pass. For the router runs `nft`, `tc`, `uci`, `ubus` and `logger` in PATH were
+  stubs that log and fail, under the suite's own; only the interface lookup of
+  `_build_iface_set` reached one. The routers' limiter rules, config, flash copy, boot links
+  and staged changes were the same before and after each run.
   `_quota_full` was also run read-only on both routers against the loaded rules and the real
   nft, with both tool sets: with the used-up test taken out it reads every quota nft lists (4
   shared and 27 per-device elements on the MT7621, 2 shared on the other), and as it is it
@@ -437,7 +438,8 @@ commit messages; use `192.0.2.x` placeholders.
   in practice. `fsync` is in OpenWrt's default busybox on 24.10 and 25.12. On all three routers
   busybox's `fsync` of the existing copy, through the overlay, answered 0, of a missing file 1,
   and a command that does not exist 127, which is what the fallback looks for. The engine with
-  the sync has run on no router, and what the sync adds to a save there was not timed.
+  the sync has not run on a router's live rules, and what the sync adds to a save there was not
+  timed.
   Also seen there, not new: the limiter loads last at boot (S99), so with the WAN already
   answering, a minute after the kernel started, no rule was in force yet; they were at two
   minutes. Blocks and used-up quotas do not hold in between.
@@ -720,7 +722,7 @@ commit messages; use `192.0.2.x` placeholders.
   before had the same number of limit and quota rules after (16). The MT7621 router still
   runs v3.1.13, held for its used-up-quota check (NL-6: saving the history when a quota is
   first used up waits for that too). The check was seen on 2026-12-23 (above), and NL-6
-  was built on 2026-12-24 (the first entry of this section).
+  is in v3.1.17.
 - v3.1.13 (2026-11-29; before the release, installed by hand on one router): **a rebuild no
   longer takes the shaper down.** Up to v3.1.12 `_tc_apply` deleted the IFB root qdisc and
   added every class again, and `_tc_attach` deleted and re-added every redirect filter on
