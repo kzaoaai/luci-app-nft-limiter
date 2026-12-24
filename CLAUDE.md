@@ -458,11 +458,42 @@ commit messages; use `192.0.2.x` placeholders.
   finding checked by a second. Not shown by it: that install.sh's own `start` rebuilt as
   well as the post-upgrade's (one rebuild satisfies every check; the rules file was written
   in the second install.sh returned); the piped form `wget -qO- ... | sh`; the package's
-  download through the system wget (curl is installed there); a dependency being installed;
-  and install.sh on a router still on v3.1.15 or older with changes staged (this one already
-  had the new file list). Not read: whether install.sh's rpcd restart drops a LuCI
-  session's unsaved changes, which rpcd keeps per session under `/var/run/rpcd` (no session
-  had any at the time).
+  download through the system wget (curl is installed there); a dependency being installed.
+  (This router already had the new file list; an upgrade from an older release is the next
+  paragraph.) Not read: whether install.sh's rpcd restart drops a LuCI session's unsaved
+  changes, which rpcd keeps per session under `/var/run/rpcd` (no session had any at the
+  time).
+  **From v3.1.13 with changes staged, the same day: they stayed staged.** The MT7621 router
+  (25.12.7, apk-tools 3.0.5) had gone back to v3.1.13 at a firmware upgrade, when its
+  boot-time reinstall took an old package file, and had 4 lines staged for another
+  package's config. install.sh, fetched and run the same way, 31 s, `(1/1) Upgrading
+  luci-app-nft-limiter (3.1.13-r1 -> 3.1.16-r1)`: the staged lines were the same afterwards
+  and no file in `/etc/config` was written. So at an upgrade from a version that shipped
+  the uci-defaults scripts, OpenWrt's post-install does go by the new package's file list
+  (2 lines under `/etc/uci-defaults` in the installed list before, none after). Also the
+  same before and after: the other 254 packages, the 104 rules (text), the 41 sets, the
+  named limits' rates and the named quotas' sizes, the 7 HTB classes (rates, and no counter
+  gone down), the filters, both procd triggers (v3.1.13's `procd_add_reload_trigger` and
+  v3.1.16's spelled-out call register the same entry), the boot links. No other daemon was
+  restarted, the firewall was not reloaded, the limiter logged nothing, and the read
+  wrapper, new to that router, answered through rpcd. 33 checks, all passed; two readers
+  went through the script and the upgrade path first, each finding checked by a second.
+  The old hang (above) was possible there, the router having a rule with the `unreserved`
+  target, and did not happen. Read more closely before the run: the old engine asks
+  `enabled` before it builds, so one already rebuilding is harmless to the new `start`, and
+  the window is the second or two in which it holds its lock and has not asked yet.
+  Learned on the way. `tc -j class show` lists, besides the HTB classes, a class for each
+  live flow of an fq_codel leaf (`"class":"fq_codel","handle":"102:287"`); those come and
+  go with the traffic, so two reads of a shaper compare only on their `"class":"htb"`
+  entries. `tc -j filter show` without `-s` read the same twice, and across both rebuilds,
+  on that 32-bit router, where the text form does not (Invariants). apk gives the
+  `.apk-new` it writes the packaged file's time, not the time of writing (read in apk's
+  `fs_fsys.c`; the file's time was not looked at on the router), so apk's own output line
+  `Installing file to etc/config/nft-limiter.apk-new` is what tells that an install wrote
+  it; one left by an earlier install is written again.
+  Not shown by either run: limits, blocks or quotas acting on traffic afterwards (rule text,
+  rates and sizes were compared, counters and quota use were not); a boot; the LuCI pages in
+  a browser.
   Open, same age, not fixed: the package's post-install does not reload rpcd (install.sh
   restarts it; `apk add` by hand does not), and it ends in `rm -f /tmp/luci-*`, which fails
   if a directory matches.
