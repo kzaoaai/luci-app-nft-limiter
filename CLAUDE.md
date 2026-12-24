@@ -46,19 +46,18 @@ commit messages; use `192.0.2.x` placeholders.
   api.github.com and raw.githubusercontent.com work (seen 2026-11-12; a header-size limit in
   uclient is inferred). If both fail it prints the link and the manual commands. Up to v3.1.15
   the package's post-upgrade ended in a bare `uci commit` (the invariant on `/etc/uci-defaults`
-  below), which saved whatever the uci CLI had staged in `/tmp/.uci` on that router. So since
-  2026-12-18 install.sh refuses while `uci -q changes` lists anything (it names the configs,
-  never the values), at its start and again before the first package install;
-  `uci commit <config>` or `uci revert <config>`, then run it again. It is served from `main`,
-  so the guard took effect without a release. v3.1.16 leaves staged changes staged at install
-  (the one commit left on that path, of `firewall` when the engine removes an include from
-  v2.0.0 or older, is skipped while anything is staged for `firewall`). One install with
-  changes staged has left them staged on a router (2026-12-24, a test build, by hand with
-  `apk add --allow-untrusted <file>`, since the guard refuses it: Current state). Take the
-  guard out (with `tests/install-guard`, the README's sentence and install.sh's comment) once
-  v3.1.16 is Latest.
-  Until then `apk add`/`opkg install` by hand and LuCI's Software page still install v3.1.15
-  unguarded.
+  below), which saved whatever the uci CLI had staged in `/tmp/.uci` on that router. So from
+  2026-12-18 to 2026-12-24 install.sh refused while `uci -q changes` listed anything. That
+  guard went out once v3.1.16 was Latest (with `tests/install-guard` and the README's
+  paragraph): v3.1.16 leaves staged changes staged at install (the one commit left on that
+  path, of `firewall` when the engine removes an include from v2.0.0 or older, is skipped
+  while anything is staged for `firewall`), and install.sh runs no uci command itself. Three
+  things nothing covers now. A package file of v3.1.15 or older installed by hand still
+  commits staged changes. So would install.sh if an older release became Latest again (a
+  re-run of an old tag's release job makes it so). And so does OpenWrt's post-install of any
+  dependency that ships a uci-defaults script and gets installed along with the package:
+  none of this package's dependencies ships one, by the installed file lists of a 25.12.6
+  router (`tc-tiny` and `nftables-nojson` were not installed there and were not read).
 - Checks: `dash -n` and `ssh <router> 'sh -n' <` for shell; `node --check` for JS. Dry-run
   the engine against a router's live config: copy `nft-limiter` with `nft -f` → `nft -c -f`,
   `/var/run/nft-limiter.` → `/tmp/…`, the tc calls stubbed, and run `build_chain`
@@ -73,9 +72,6 @@ commit messages; use `192.0.2.x` placeholders.
 - Input and switch tests, no router: `dash tests/engine-input/run.sh` (leading-zero targets,
   a dead emit refusing the rebuild; engine sourced with stubs) and `dash tests/read-switch/run.sh`
   (the read wrapper's accept/refuse matrix, the switch's loaded-chain and error paths).
-  `dash tests/install-guard/run.sh` runs install.sh with its `/tmp` moved into a work directory
-  and stub `uci`, `apk`, `curl` and `wget`: refused with changes staged at the start (nothing
-  fetched) or by the first install (nothing installed), installs when clean.
   `dash tests/old-flag/run.sh` runs the init script under a stand-in for rc.common with stub
   `uci`, `logger` and engine: the old-option carry-over from every entry point, for each
   value, through `on` and `off`, with a removal that fails, and from the boot link's name;
@@ -380,8 +376,7 @@ commit messages; use `192.0.2.x` placeholders.
   The lock fix below is not in that build; it is in the one that was installed (the
   paragraph after it).
   **Not yet done:** a real upgrade from v3.1.4 or older, 24.10 with opkg, an image build and
-  a sysupgrade with the package built in (the last three read only). install.sh's guard
-  stays until v3.1.16 is Latest.
+  a sysupgrade with the package built in (the last three read only).
   **Also in it: the lock-order hang the reviews found** (older than this change; the
   invariant "The engine never runs the init script" has the mechanism). The engine's `start`
   and `status` read the boot links themselves and no longer run the init script. Tested:
@@ -438,9 +433,15 @@ commit messages; use `192.0.2.x` placeholders.
   the push made public, one on the release's consistency (the workflow, README, install.sh
   and these notes against the code) and one on eight install, upgrade and removal paths,
   each finding checked by a second. Nothing held the release and the third found nothing
-  new. Left from it: install.sh's refusal message still reads as if the release saved staged
-  changes (it goes with the guard), and the Makefile's description says 25.12+ while a
-  24.10 package is built.
+  new. Left from it: the Makefile's description says 25.12+ while a 24.10 package is built.
+  **install.sh's guard is out, 2026-12-24** (served from `main`, no release). install.sh is
+  byte for byte the script it was before the guard (the same blob as at `bbf419b^`,
+  `d2dd49b`) and runs no uci command; `tests/install-guard` and the README's paragraph are
+  gone.
+  Run against stubs on a Mac (the removed test turned round, not kept), for apk and for
+  opkg, with changes staged for three configs and with none: it installs, never calls uci,
+  and ends with the rpcd restart and the service's start; the guarded script given the same
+  test refuses the staged case. Not yet run: install.sh on a router with changes staged.
   Open, same age, not fixed: the package's post-install does not reload rpcd (install.sh
   restarts it; `apk add` by hand does not), and it ends in `rm -f /tmp/luci-*`, which fails
   if a directory matches.
@@ -515,12 +516,14 @@ commit messages; use `192.0.2.x` placeholders.
   procd triggers registered, the wrapper and the switch as on the others. NL-6's check (a
   quota used up by real traffic across a rebuild) was not seen then; it was on 2026-12-23
   (above).
-- install.sh, 2026-12-18 (no release; served from `main`): refuses while uci has staged
-  changes (Build, test, release). Tested: `tests/install-guard/run.sh` (fails on the old
-  install.sh: it fetched and ran `apk update` with changes staged), and on both Filogic routers
+- install.sh, 2026-12-18 (no release; served from `main`): refused while uci had staged
+  changes, until 2026-12-24 (Build, test, release). Tested then: `tests/install-guard/run.sh`,
+  since deleted (`git show bbf419b`; it failed on the install.sh before it, which fetched and
+  ran `apk update` with changes staged), and on both Filogic routers
   with the real uci and `apk`, `opkg`, `curl`, `wget` and `uclient-fetch` stubbed: with two
   `dhcp` changes staged it named `dhcp`, called no stub and left them staged; with nothing
-  staged it went on to the release fetch.
+  staged it went on to the release fetch. Taken out on 2026-12-24, once v3.1.16 was Latest
+  (its entry above).
 - v3.1.14 (2026-12-15): **the engine and the switch no longer commit someone else's staged uci
   changes**, and the usage history is on the package's upgrade keep list (both described
   above). `nft-limiter-switch` now takes its own `flock`, refuses an unknown switch before

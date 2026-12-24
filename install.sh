@@ -12,26 +12,6 @@ API_URL="https://api.github.com/repos/$USER/$REPO/releases/latest"
 
 echo "Starting nft-limiter installation (OpenWrt 25.12+ / nftables edition)..."
 
-# Refuse while the uci command line has unsaved (staged) changes in /tmp/.uci.
-# Releases up to v3.1.15 ship uci-defaults scripts, and for such a package
-# OpenWrt's default post-install ends in a bare `uci commit`: it saves every
-# config's staged changes, not only this package's (a hand edit not yet
-# committed, or settings another package staged). LuCI keeps its unsaved
-# changes per session elsewhere and is not affected. Checked again before the
-# first package is installed. v3.1.16 ships none, so its install leaves staged
-# changes as they are; this check goes once that has been seen on a router.
-staged_check() {
-    command -v uci >/dev/null 2>&1 || return 0
-    STAGED=$(uci -q changes 2>/dev/null | sed -e 's/^-//' -e 's/[.=].*//' | sort -u | tr '\n' ' ')
-    [ -z "$STAGED" ] && return 0
-    echo "Error: uci has unsaved changes in: ${STAGED% }"
-    echo "Installing may save them: up to v3.1.15 the package's post-install runs 'uci commit'."
-    echo "See them with 'uci changes'. Save them ('uci commit <config>') or discard them"
-    echo "('uci revert <config>'), then run this again. Nothing was installed."
-    exit 1
-}
-staged_check
-
 # 1. Detect package manager
 if command -v apk >/dev/null 2>&1; then
     PKG_MGR="apk"
@@ -127,7 +107,6 @@ fi
 #    the dependency resolvable. If one cannot be installed (no matching
 #    kernel modules in the feed), the package install below fails too. (The
 #    police fallback is for a router whose modules go missing later.)
-staged_check
 echo "Updating package lists..."
 if [ "$PKG_MGR" = "apk" ]; then apk update >/dev/null 2>&1; else opkg update >/dev/null 2>&1; fi
 NEED="kmod-sched-core kmod-ifb"
