@@ -91,7 +91,12 @@ vals() { : > "$W/vals"; while [ $# -ge 2 ]; do printf '%s\t%s\n' "$1" "$2" >> "$
 # One snapshot, 11 minutes after the last; $n is the flash writes it made.
 snap() { NOW=$((NOW + 660)); : > "$W/tarlog"; : > "$LOG"; : > "$W/nftlog"; snapshot; n=$(saves); }
 hist_save() { sed "s/hist_save=[01]/hist_save=$1/" "$CFG" > "$CFG.new" && mv "$CFG.new" "$CFG"; }
-sum() { cksum < "$1" 2>/dev/null; }
+# A checksum, to tell whether a file changed. OpenWrt has md5sum and no
+# cksum; with neither, two empty answers would compare as equal.
+if command -v md5sum >/dev/null; then SUM=md5sum
+elif command -v cksum >/dev/null; then SUM=cksum
+else echo "no md5sum and no cksum"; exit 2; fi
+sum() { [ -f "$1" ] && $SUM < "$1" || echo "no file $1"; }
 
 # Local noon today, so no snapshot below closes a day unless it means to.
 NOW=$(command date +%s); NOW=$(( NOW - (NOW + $(_tz_seconds)) % 86400 + 43200 ))

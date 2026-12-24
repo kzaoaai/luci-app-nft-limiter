@@ -380,26 +380,40 @@ commit messages; use `192.0.2.x` placeholders.
 
 ## Current state
 
-- NL-6, 2026-12-24 (no release; on no router yet): **the usage history is also copied to flash
-  when a quota is first used up** (the invariant on the three saves has the mechanism and what
-  it leaves open). Until now the copy was written at day close and at `stop` only, so after a
-  power cut a quota used up since then was seeded from a copy in which it still had room. With
-  it: `_hist_save` removes a partial `.new` file and logs a line when a write fails (it left
-  the file and said nothing); the Settings text and the README name the third save, and the
-  Settings text no longer says the copy is "a few hundred kB at most" (the sizes below).
-  Tested on a Mac only (dash, macOS awk and sed, bsdtar): `tests/quota-full/run.sh`, 80 checks.
-  The v3.1.16 engine fails 41 of them, and 20 deliberately broken variants of the engine each
-  fail it: units ignored, a save at every snapshot, no save, no guard for a boot, the flash
-  switch not read, two writes at day close or at `stop`, the quotas read after the counters, no
-  second reading after the rollover, the per-device sets left out, the list kept outside the
-  copy, a partial file left, and others. The other five suites, `dash -n` and `node --check`
-  pass.
-  **Not yet done:** any run under busybox ash, awk, sed and tar; any run on a router; a quota
-  running out for real and a power cut after it. What to look for on a router: the log line `a
-  quota was used up: saving the usage history to flash` at the snapshot after a quota runs out;
-  `/etc/nft-limiter.hist.tgz` written at that minute and holding `./quota.full`; no further
-  write while the quota stays used up; and, after a reboot that runs no `stop` (`reboot -f`
-  goes around init's shutdown; not run here), the quota seeded at its size.
+- NL-6, 2026-12-24 (no release; installed on no router): **the usage history is also copied to
+  flash when a quota is first used up** (the invariant on the three saves has the mechanism and
+  what it leaves open). Until now the copy was written at day close and at `stop` only, so
+  after a power cut a quota used up since then was seeded from a copy in which it still had
+  room. With it: `_hist_save` removes a partial `.new` file and logs a line when a write fails
+  (it left the file and said nothing); the Settings text and the README name the third save,
+  and the Settings text no longer says the copy is "a few hundred kB at most" (the sizes
+  below).
+  Tested: `tests/quota-full/run.sh`, 80 checks, on a Mac (dash, macOS awk and sed, bsdtar) and
+  in a scratch folder under `/tmp` on an MT7621 (25.12.7) and a Filogic router (25.12.6), on
+  each under busybox ash and tar, once with the router's gawk and GNU sed, grep and sort and
+  once with busybox's of all four, put ahead in PATH (21 to 27 s on the MT7621, 4 s on the
+  other). The v3.1.16 engine fails 41 of the checks on all three machines. On the Mac 20
+  deliberately broken variants of the engine each fail it: units ignored (run on both routers
+  too, with the same one failure), a save at every snapshot, no save, no guard for a boot, the
+  flash switch not read, two writes at day close or at `stop`, the quotas read after the
+  counters, no second reading after the rollover, the per-device sets left out, the list kept
+  outside the copy, a partial file left, and others. The other five suites, `dash -n` and `node
+  --check` pass. For the router runs `nft`, `tc`, `uci`, `ubus` and `logger` in PATH were stubs
+  that log and fail, under the suite's own; only the interface lookup of `_build_iface_set`
+  reached one. The routers' limiter rules, config, flash copy, boot links and staged changes
+  were the same before and after each run.
+  `_quota_full` was also run read-only on both routers against the loaded rules and the real
+  nft, with both tool sets: with the used-up test taken out it reads every quota nft lists (4
+  shared and 27 per-device elements on the MT7621, 2 shared on the other), and as it is it
+  finds none used up, which was so. It costs a snapshot 0.12 to 0.18 s on the MT7621 and 0.014
+  s on the Filogic router.
+  **Not yet done:** the engine installed on a router; a quota running out for real and a power
+  cut after it; a real nft listing with a per-device element used up. What to look for on a
+  router: the log line `a quota was used up: saving the usage history to flash` at the snapshot
+  after a quota runs out; `/etc/nft-limiter.hist.tgz` written at that minute and holding
+  `./quota.full`; no further write while the quota stays used up; and, after a reboot that runs
+  no `stop` (`reboot -f` goes around init's shutdown; not run here), the quota seeded at its
+  size.
   Measured the same day, read-only, on the three routers (all on v3.1.16): the flash copy is
   277 kB, 583 kB and 1.57 MB. The 583 kB one is on an MT7621 whose overlay `df` gives as 7568
   kB (ubifs), 4932 kB free. Packing its 3.7 MB of history to a pipe took 2.6 s there (the write
