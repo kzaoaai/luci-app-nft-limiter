@@ -443,8 +443,14 @@ commit messages; use `192.0.2.x` placeholders.
   Also seen there, not new: the limiter loads last at boot (S99), so with the WAN already
   answering, a minute after the kernel started, no rule was in force yet; they were at two
   minutes. Blocks and used-up quotas do not hold in between.
-  **Not yet done:** a household quota running out under it; a real power cut; a run on a
-  Filogic router's live rules beyond the read-only one.
+  **Released 2026-12-24** (CI took 8 minutes; the release is Latest). Both published packages
+  read on a Mac, installed on no router: they are 3.1.17-r1 with v3.1.16's file list, modes,
+  dependencies and install scripts; every packaged file equals the tag's commit, but for
+  `nftctl.js` with the version stamped in and the small Lua controller, which is not in the
+  repo and is v3.1.16's byte for byte; the apk holds the same contents as the ipk; and against
+  v3.1.16 only the engine, `app.js` and `nftctl.js` (the version) differ.
+  **Not yet done:** v3.1.17 installed from a package on a router; a household quota running out
+  under it; a real power cut; a run on a Filogic router's live rules beyond the read-only one.
   Measured the same day, read-only, on the three routers (all on v3.1.16): the flash copy is
   277 kB, 583 kB and 1.57 MB. The 583 kB one is on an MT7621 whose overlay `df` gives as 7568
   kB (ubifs), 4932 kB free. Packing its 3.7 MB of history to a pipe took 2.6 s there (the write
