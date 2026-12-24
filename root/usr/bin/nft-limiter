@@ -71,8 +71,8 @@ SEED_FILE="/var/run/nft-limiter.seeded"
 SHAPE_DEV="ifb-nftl"
 TAG_MASK="0xff000000"
 TAGS_FILE="/var/run/nft-limiter.tags"     # "<tag> <kbit> <row key>" per class
-# Usage history (RAM, tiered) and its flash copy, written once a day and
-# at shutdown. See the History section below.
+# Usage history (RAM, tiered) and its flash copy, written once a day, at
+# shutdown and when a quota is first used up. See the History section below.
 HIST_DIR="/var/run/nft-limiter-hist"
 HIST_SAVE="/etc/nft-limiter.hist.tgz"
 HIST_FINE_DAYS=7
@@ -1260,8 +1260,11 @@ start() {
 
 stop() {
     local name
-    # Record and save usage first (this also runs at shutdown).
+    # Record and save usage first (this also runs at shutdown). One write:
+    # the save here also covers what the snapshot would save for itself.
+    _hist_no_save=1
     snapshot >/dev/null 2>&1
+    _hist_no_save=
     _hist_save
     nft delete chain inet "${NFT_TABLE}" "${NFT_CHAIN}" 2>/dev/null
     _tc_teardown
@@ -1307,8 +1310,8 @@ status() {
 #   A|<row key>|<addr>|d|u  per-address traffic of multi-address rows and
 #                           of the global limit (row key "default")
 #   I|<interface>|rx|tx     bytes through each rate-limited interface
-# The whole directory is copied to flash once a day and at shutdown, and
-# restored at boot.
+# The whole directory is copied to flash once a day, at shutdown and when
+# a quota is first used up (see _quota_full), and restored at boot.
 # -----------------------------------------------------------------------
 _tz_seconds() {
     date +%z | awk '{ s = substr($1, 1, 1); h = substr($1, 2, 2) + 0; m = substr($1, 4, 2) + 0
@@ -1418,10 +1421,15 @@ _hist_save_enabled() {
     [ "$(uci -q get "${NAME}.@${NAME}[0].hist_save")" != 0 ]
 }
 
+# A copy that could not be written (flash full) leaves the last good one in
+# place and no partial file beside it.
 _hist_save() {
     _hist_save_enabled || { rm -f "$HIST_SAVE"; return 0; }
     [ -d "$HIST_DIR" ] || return 0
-    tar -czf "${HIST_SAVE}.new" -C "$HIST_DIR" . 2>/dev/null && mv "${HIST_SAVE}.new" "$HIST_SAVE"
+    tar -czf "${HIST_SAVE}.new" -C "$HIST_DIR" . 2>/dev/null && mv "${HIST_SAVE}.new" "$HIST_SAVE" && return 0
+    rm -f "${HIST_SAVE}.new"
+    logger -t nft-limiter "usage history not saved to flash: writing $HIST_SAVE failed"
+    return 1
 }
 
 _hist_restore() {
@@ -1485,11 +1493,16 @@ _delta_line() {
 }
 
 snapshot() {
-    local now off cur line hs ds closed_h closed_d
+    local now off cur line hs ds closed_h closed_d full fullrc=1 save=0
     _hist_restore
     mkdir -p "$HIST_DIR"
     now=$(date +%s)
     cur="$HIST_DIR/cur.$$"
+    # The quotas that are used up now, for the save at the foot. Read ahead
+    # of the counters, so the history saved for a quota holds at least what
+    # that quota had counted. With the flash copy off there is no list.
+    if _hist_save_enabled; then full=$(_quota_full); fullrc=$?
+    else rm -f "$HIST_DIR/quota.full"; fi
     # A failed read is skipped, not stored: the next snapshot's delta from
     # the same last.vals covers both intervals.
     if ! _collect_values > "$cur"; then
@@ -1516,8 +1529,19 @@ snapshot() {
         [ "$months" -gt 0 ] && HIST_DAILY_DAYS=$(( months * 31 ))
         _prune "$HIST_DIR/daily.log" $(( HIST_DAILY_DAYS * 86400 )) "$HIST_DIR/daily.cut" 86400
         _quota_rollover
-        _hist_save
+        # The rollover has just reset quotas: list what is used up after it.
+        [ "$fullrc" = 0 ] && { full=$(_quota_full); fullrc=$?; }
+        save=1
     fi
+    # A quota used up since the last snapshot: save now, so that a power
+    # cut or a reboot that runs no stop cannot seed it from an older copy,
+    # in which it still had room. One write a snapshot at most; the daily
+    # save above covers it, and so does the one in stop.
+    if [ "$fullrc" = 0 ] && _quota_full_mark "$full" && [ "$save" = 0 ]; then
+        save=1
+        [ -n "$_hist_no_save" ] || logger -t nft-limiter "a quota was used up: saving the usage history to flash"
+    fi
+    [ "$save" = 1 ] && [ -z "$_hist_no_save" ] && _hist_save
     return 0
 }
 
@@ -1567,6 +1591,59 @@ _quota_rollover() {
             nft flush set inet "$NFT_TABLE" "$name" >/dev/null 2>&1
         fi
     done
+}
+
+# _quota_full -- one line for each quota of the loaded rules that is used
+#   up: "Q|<row key>" for a rule's shared quota, "E|<row key>|<address>" for
+#   an address of a per-device quota. Used up is "used" at or above "over",
+#   each taken with its unit (_AWK_SIZE): nft prints a used-up quota's use
+#   as its size, with the size's unit. Returns 1 when it cannot tell (no
+#   rules loaded, or nft could not list the quotas). The body file fw4
+#   loads says which kinds of quota the rules hold, so rules with none cost
+#   no nft call.
+#
+#   Why: the flash copy of the history is written once a day and at stop,
+#   and a quota with no live object is seeded from the history. After a
+#   power cut a quota used up since the last copy was seeded from a copy in
+#   which it still had room, and its devices had traffic again until it ran
+#   out a second time. snapshot saves when this list gains a quota.
+_quota_full() {
+    local name key out
+    [ -s "$KEYS_FILE" ] || return 1
+    if grep -q "quota ${OBJ_PREFIX}q_" "$FW4_BODY" 2>/dev/null; then
+        out=$(nft list quotas table inet "$NFT_TABLE" 2>/dev/null) || return 1
+        printf '%s\n' "$out" | awk -v kf="$KEYS_FILE" -v p="${OBJ_PREFIX}q_" "$_AWK_SIZE"'
+            function put() { if (idx != "" && (idx in key) && o > 0 && u >= o) print "Q|" key[idx]; idx = ""; o = 0; u = 0 }
+            BEGIN { while ((getline l < kf) > 0) { split(l, a, "\t"); key[a[1]] = a[2] } }
+            { for (i = 1; i <= NF; i++) {
+                  if ($i == "quota") { put(); if (index($(i + 1), p) == 1) idx = substr($(i + 1), length(p) + 1) }
+                  else if ($i == "over") o = b($(i + 1), $(i + 2))
+                  else if ($i == "used") u = b($(i + 1), $(i + 2)) } }
+            END { put() }'
+    fi
+    for name in $(sed -n "s/^ *set \(${OBJ_PREFIX}qe_[0-9]*\) .*/\1/p" "$FW4_BODY" 2>/dev/null); do
+        key=$(awk -F '\t' -v i="${name#${OBJ_PREFIX}qe_}" '$1 == i { print $2; exit }' "$KEYS_FILE")
+        [ -n "$key" ] || continue
+        _qe_elements "$name" | awk -v k="$key" '$3 + 0 > 0 && $2 + 0 >= $3 + 0 { print "E|" k "|" $1 }'
+    done
+    return 0
+}
+
+# _quota_full_mark <list> -- make <list> (the output of _quota_full) the
+#   list of quotas a save was made for, $HIST_DIR/quota.full, which is part
+#   of the flash copy. Returns 0 when it holds a quota the old list lacked.
+#   A quota leaves the list when it is no longer used up (its reset, a
+#   larger quota), so it is saved for once each time it runs out, and a
+#   save that failed is not tried again at every snapshot.
+_quota_full_mark() {
+    local f="$HIST_DIR/quota.full" new=1
+    if [ -z "$1" ]; then rm -f "$f"; return 1; fi
+    printf '%s\n' "$1" | awk -v f="$f" '
+        BEGIN { while ((getline l < f) > 0) old[l] = 1 }
+        !($0 in old) { n = 1 }
+        END { exit(n ? 0 : 1) }' && new=0
+    printf '%s\n' "$1" > "$f"
+    return $new
 }
 
 # _quota_used <row key> <period> -- bytes the row used since its quota

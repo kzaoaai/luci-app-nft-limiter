@@ -100,6 +100,17 @@ commit messages; use `192.0.2.x` placeholders.
   the engine's reading of the boot links with rc.common's `enabled` for the same sixteen
   states. Given the v3.1.15 engine it fails with `waits for procd's lock, the engine's lock
   held`.
+- Flash-save test, no router: `dash tests/quota-full/run.sh` (NL-6). The engine is sourced as
+  `engine-input` does; nft answers from files written in nft's own text, `tar` is the real one,
+  counted, and the counter read and `date +%s` are stubs. It checks which quotas read as used
+  up (units, another package's quota, per-device elements), one save each time a quota runs out
+  and none while it stays used up, the list left alone when nft or the counters cannot be read
+  or no rules are loaded, the flash copy switched off and on again, a write that fails, the
+  snapshot that closes a day and `stop` (one write each), and two real `build_chain` runs with
+  a power cut between them (everything under the scratch `/var/run` deleted, the flash copy
+  kept), after which a shared and a per-device quota are seeded at their size. No
+  billing-period quota is seeded in it: `_period_start` needs the `date -d` of GNU or busybox,
+  which macOS lacks.
 - **A test on the maintainer's routers is not a stock test unless busybox's tools are
   forced.** Those routers have gawk and GNU sed as `awk` and `sed`; a stock install has
   busybox's. Put `awk() { busybox awk "$@"; }` and `sed() { busybox sed "$@"; }` at the top
@@ -275,6 +286,38 @@ commit messages; use `192.0.2.x` placeholders.
   read (`_shape`) and cleared when the second build returns. The upgrade keep list
   `root/lib/upgrade/keep.d/luci-app-nft-limiter` holds `/etc/nft-limiter.hist.tgz` (the usage
   history, used-up quotas included), which a stock sysupgrade used to drop (NL-5).
+- **The history is copied to flash at day close, at `stop`, and when a quota is first used up**
+  (the last since NL-6, 2026-12-24). A quota with no live object is seeded from the history
+  (`_quota_used`, `_quota_used_addrs`), and what is in RAM is gone after a power cut or a
+  reboot that runs no `stop`. So a quota used up since the last copy came back with room, a
+  daily one almost whole and a billing-period one short by that day's use, and its devices had
+  traffic again until it ran out a second time. Now `snapshot` reads which quotas are used up
+  (`_quota_full`: `used` at or above `over`, each with its unit) and saves when one of them is
+  not in `quota.full`, a list kept in the history directory and so inside the copy.
+  What that rests on. The list is the quotas that were used up at the last snapshot that could
+  tell, so a quota is saved for once each time it runs out, and it leaves the list at its reset
+  or when it gets room (a larger quota). There is one write a snapshot at most: the day-close
+  save and the one in `stop` cover a quota found then (`_hist_no_save` is how `stop` says so),
+  and at day close the quotas are read a second time, after the rollover has reset them. A
+  snapshot that cannot tell leaves the list alone: with no rules loaded (the first snapshot of
+  a boot is taken by `build_chain` before any rule exists, and emptying the list there would
+  make every boot write the copy once more), when nft cannot list the quotas, and when the
+  counters cannot be read (the snapshot returns before the list is touched). The quotas are
+  read ahead of the counters, so the history that is saved holds at least what a quota had
+  counted when it read as used up: every packet a quota counts also lands in one `R` counter of
+  its row (the quota's rule, or the pass or drop rule after it). A write that fails is not
+  tried again at the next snapshot, since the quota is on the list all the same: on a nearly
+  full flash a retry every 11 minutes would write what fits each time. `_hist_save` removes its
+  partial `.new` file and logs. With `hist_save` off nothing is read or written and the list is
+  removed, so switching it on saves once for what is used up then. The body file fw4 loads
+  (`FW4_BODY`) says whether the rules hold shared quotas or per-device sets: with none a
+  snapshot makes no nft call for this, else one `nft list quotas` and one `nft list set` for
+  each per-device set.
+  Not covered: an unclean reboot before the snapshot that would have seen the quota used up (up
+  to about 11 minutes; with no NTP sync only a rebuild, `stop` and the Stats page take a
+  snapshot); a quota that is partly used, which is still seeded from the last copy; and two
+  rules with the same targets, which share a row key and so one list entry (the carry and the
+  history already hold one number for both).
 - **Every rebuild deletes every `nftlim_` set but the `nftlim_v6_*` ones**, in the same
   transaction, and declares them again: declaring a set that exists only adds elements, so
   before v3.1.11 a removed reservation stayed in `nftlim_res` and a per-device quota or
@@ -337,6 +380,33 @@ commit messages; use `192.0.2.x` placeholders.
 
 ## Current state
 
+- NL-6, 2026-12-24 (no release; on no router yet): **the usage history is also copied to flash
+  when a quota is first used up** (the invariant on the three saves has the mechanism and what
+  it leaves open). Until now the copy was written at day close and at `stop` only, so after a
+  power cut a quota used up since then was seeded from a copy in which it still had room. With
+  it: `_hist_save` removes a partial `.new` file and logs a line when a write fails (it left
+  the file and said nothing); the Settings text and the README name the third save, and the
+  Settings text no longer says the copy is "a few hundred kB at most" (the sizes below).
+  Tested on a Mac only (dash, macOS awk and sed, bsdtar): `tests/quota-full/run.sh`, 80 checks.
+  The v3.1.16 engine fails 41 of them, and 20 deliberately broken variants of the engine each
+  fail it: units ignored, a save at every snapshot, no save, no guard for a boot, the flash
+  switch not read, two writes at day close or at `stop`, the quotas read after the counters, no
+  second reading after the rollover, the per-device sets left out, the list kept outside the
+  copy, a partial file left, and others. The other five suites, `dash -n` and `node --check`
+  pass.
+  **Not yet done:** any run under busybox ash, awk, sed and tar; any run on a router; a quota
+  running out for real and a power cut after it. What to look for on a router: the log line `a
+  quota was used up: saving the usage history to flash` at the snapshot after a quota runs out;
+  `/etc/nft-limiter.hist.tgz` written at that minute and holding `./quota.full`; no further
+  write while the quota stays used up; and, after a reboot that runs no `stop` (`reboot -f`
+  goes around init's shutdown; not run here), the quota seeded at its size.
+  Measured the same day, read-only, on the three routers (all on v3.1.16): the flash copy is
+  277 kB, 583 kB and 1.57 MB. The 583 kB one is on an MT7621 whose overlay `df` gives as 7568
+  kB (ubifs), 4932 kB free. Packing its 3.7 MB of history to a pipe took 2.6 s there (the write
+  to flash was not timed), which a save adds to that snapshot, under the engine's lock. That
+  router has four shared quotas and one per-device set, so NL-6 adds a handful of writes a day
+  at most. The most the code can make is one a snapshot, about 130 a day, and only with that
+  many different quotas or addresses running out in different snapshots.
 - v3.1.16 (2026-12-24): **installing the package no longer saves
   other packages' staged uci changes.** The two uci-defaults scripts are gone and nothing is
   shipped there, so OpenWrt's post-install no longer ends in a bare `uci commit` (the
@@ -606,8 +676,8 @@ commit messages; use `192.0.2.x` placeholders.
   files match the repo by md5, the keep.d file is present, and the one router counted
   before had the same number of limit and quota rules after (16). The MT7621 router still
   runs v3.1.13, held for its used-up-quota check (NL-6: saving the history when a quota is
-  first used up waits for that too). The check was seen on 2026-12-23 (above), so NL-6 no
-  longer waits for it.
+  first used up waits for that too). The check was seen on 2026-12-23 (above), and NL-6
+  was built on 2026-12-24 (the first entry of this section).
 - v3.1.13 (2026-11-29; before the release, installed by hand on one router): **a rebuild no
   longer takes the shaper down.** Up to v3.1.12 `_tc_apply` deleted the IFB root qdisc and
   added every class again, and `_tc_attach` deleted and re-added every redirect filter on

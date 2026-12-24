@@ -19,7 +19,7 @@ Fast, minimal-CPU per-device bandwidth control for OpenWrt using native **nftabl
 - **Overlap hints** — an "i" badge on rules that other rules also match, listing them in checking order and highlighting them in the grid
 - **Block toggle** — drop a device's WAN traffic outright (both directions), optionally on its schedule
 - **IPv6 aware** — a single-IPv4 device with a known MAC is also matched on IPv6 (upload by MAC, download by its learned global addresses), sharing one limit across both families; IPv6 addresses and prefixes work as targets too
-- **Usage history** — tiered history kept on the router (≈11-minute detail for 7 days, hourly for 45 days, daily for 13 months; saved to flash daily and at shutdown) with a range picker (today, yesterday, 7 days, this/last billing period, custom), per-rule trends, per-device breakdowns and per-uplink totals to compare with your ISP's counter
+- **Usage history** — tiered history kept on the router (≈11-minute detail for 7 days, hourly for 45 days, daily for 13 months; saved to flash daily, at shutdown and when a quota is first used up) with a range picker (today, yesterday, 7 days, this/last billing period, custom), per-rule trends, per-device breakdowns and per-uplink totals to compare with your ISP's counter
 - **Quotas** — per-rule data allowance per day or per billing period, then block or throttle; a quota-only rule (no block, no speeds) leaves the device under the global limit or a broader rule until its quota is used up; a rule covering several devices can give each device its own quota (quota per device)
 - **Family switches** — give a rule a switch name and a limited login (e.g. an iOS Shortcut on someone's phone) can see its state, turn its block on or off and change its hours, and nothing else. See *Family switches* below.
 - **Time scheduling** — time-of-day and day-of-week windows, both per-rule and for the global default limit
@@ -48,7 +48,9 @@ config nft-limiter
     option period_day 1           # day (1-31) the ISP billing period starts; shorter
                                   # months use their last day
     option hist_months 13         # months of daily history kept (default 13)
-    option hist_save  1           # copy history to flash daily/at shutdown
+    option hist_save  1           # copy history to flash: daily, at shutdown and when
+                                  # a quota is first used up (0: RAM only, quotas start
+                                  # from zero after a reboot)
     option mode       shape       # downloads: shape (queue, default) | police (drop)
     option burst      2           # burst allowance in seconds of each limit (uploads; downloads when policing)
     option iface     'wan'        # interface(s) to rate-limit (space-separated). Include

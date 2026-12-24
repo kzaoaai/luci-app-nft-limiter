@@ -932,7 +932,7 @@ return view.extend({
         o.datatype = 'range(1,60)';
         o.placeholder = '13';
         o = s.option(form.Flag, 'hist_save', _('Save History To Flash'),
-            _('Copy the usage history to flash once a day and at shutdown (a few hundred kB at most), so it survives reboots. Off keeps it in RAM only and removes the flash copy.'));
+            _('Copy the usage history to flash once a day, at shutdown and when a quota is first used up, so it survives reboots and a used-up quota stays used up after a power cut. The copy grows with the rules and devices it counts, from a few hundred kB to a megabyte or two. Off keeps the history in RAM only and removes the flash copy; every quota then starts from zero after a reboot.'));
         o.default = '1';
         o.rmempty = false;
         o = s.option(form.ListValue, 'mode', _('Download Limiting'),
