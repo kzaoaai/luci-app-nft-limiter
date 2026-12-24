@@ -145,8 +145,9 @@ commit messages; use `192.0.2.x` placeholders.
   install-time hook fits: the Makefile's post-install text runs after the service's start
   under apk (25.12) and before it under opkg (24.10), and never on a router flashed with an
   image that has the package built in. The Makefile is as it was (its post-install text is
-  the one `rm -f /tmp/luci-*`), so the built package differs from v3.1.15's by the two
-  scripts and the init script alone.
+  the one `rm -f /tmp/luci-*`), so this change makes the built package differ from v3.1.15's
+  by the two scripts and the init script alone. (v3.1.16 as built also has the engine's
+  change of the next invariant, and its own version in `nftctl.js`.)
   Three things in `carry_old_flag` are deliberate. It reads and removes the option through
   the file's path (`uci -q get /etc/config/nft-limiter.@nft-limiter[0].enabled`): libuci
   loads a package named by an absolute path without any staged change and writes the file
@@ -340,7 +341,7 @@ commit messages; use `192.0.2.x` placeholders.
 
 ## Current state
 
-- Not released yet, to be v3.1.16 (2026-12-23): **installing the package no longer saves
+- v3.1.16 (2026-12-24): **installing the package no longer saves
   other packages' staged uci changes.** The two uci-defaults scripts are gone and nothing is
   shipped there, so OpenWrt's post-install no longer ends in a bare `uci commit` (the
   invariant on `/etc/uci-defaults` has the mechanism and where each thing the scripts did
@@ -420,8 +421,8 @@ commit messages; use `192.0.2.x` placeholders.
   Learned on the way. apk (3.0.5) writes `/etc/config/nft-limiter.apk-new` at every upgrade
   on a router whose config differs from the packaged default, whether or not the default
   changed: it compares the file on disk with the old package's and with the new one's, never
-  those two with each other (seen in apk's output; the reason read by a reviewer in
-  summaries of its `database.c`, not in the file itself). Going back to v3.1.15 with
+  those two with each other (seen in apk's output; the reason is second-hand, from
+  summaries of its `database.c`, not from the file itself). Going back to v3.1.15 with
   `apk add` runs its post-upgrade and so its `uci commit`: not a way back while anything is
   staged. And an upgrade from v3.1.15 or older can meet the old hang once (read, not run):
   an old engine already rebuilding with no init script above it holds its lock and asks for
