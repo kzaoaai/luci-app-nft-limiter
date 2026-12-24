@@ -444,13 +444,23 @@ commit messages; use `192.0.2.x` placeholders.
   answering, a minute after the kernel started, no rule was in force yet; they were at two
   minutes. Blocks and used-up quotas do not hold in between.
   **Released 2026-12-24** (CI took 8 minutes; the release is Latest). Both published packages
-  read on a Mac, installed on no router: they are 3.1.17-r1 with v3.1.16's file list, modes,
+  read on a Mac before any install: they are 3.1.17-r1 with v3.1.16's file list, modes,
   dependencies and install scripts; every packaged file equals the tag's commit, but for
   `nftctl.js` with the version stamped in and the small Lua controller, which is not in the
   repo and is v3.1.16's byte for byte; the apk holds the same contents as the ipk; and against
   v3.1.16 only the engine, `app.js` and `nftctl.js` (the version) differ.
-  **Not yet done:** v3.1.17 installed from a package on a router; a household quota running out
-  under it; a real power cut; a run on a Filogic router's live rules beyond the read-only one.
+  **Installed on the three routers, 2026-12-25** (two Filogic, 25.12.6, and the MT7621,
+  25.12.7; all from v3.1.16) with install.sh, its copy matched to the repository's by md5 and
+  run from the file: 9, 12 and 33 s, `(1/1) Upgrading luci-app-nft-limiter (3.1.16-r1 ->
+  3.1.17-r1)`. 29 checks on each, all passed; the same script run first with no install failed
+  the three that only an install can pass. The same before and after: the uci changes others
+  had staged, `/etc/config`, the other packages, the rules (text), the sets, the quotas' sizes,
+  the HTB classes, the filters, the procd entry, the boot links, the other daemons' processes,
+  the firewall's state file and the flash copy; and no quota's use (shared or per device) and
+  no HTB counter had gone down. The first snapshot from the ntp hook wrote the history on each,
+  left the flash copy alone (no quota was used up) and logged nothing.
+  **Not yet done:** a save to flash by v3.1.17 itself on a router (the live run above had no
+  sync); a household quota running out under it; a real power cut.
   Measured the same day, read-only, on the three routers (all on v3.1.16): the flash copy is
   277 kB, 583 kB and 1.57 MB. The 583 kB one is on an MT7621 whose overlay `df` gives as 7568
   kB (ubifs), 4932 kB free. Packing its 3.7 MB of history to a pipe took 2.6 s there (the write
