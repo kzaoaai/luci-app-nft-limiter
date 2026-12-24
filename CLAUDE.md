@@ -380,14 +380,14 @@ commit messages; use `192.0.2.x` placeholders.
 
 ## Current state
 
-- NL-6, 2026-12-24 (no release; installed on no router): **the usage history is also copied to
-  flash when a quota is first used up** (the invariant on the three saves has the mechanism and
-  what it leaves open). Until now the copy was written at day close and at `stop` only, so
-  after a power cut a quota used up since then was seeded from a copy in which it still had
-  room. With it: `_hist_save` removes a partial `.new` file and logs a line when a write fails
-  (it left the file and said nothing); the Settings text and the README name the third save,
-  and the Settings text no longer says the copy is "a few hundred kB at most" (the sizes
-  below).
+- NL-6, 2026-12-24 (no release; run live on one router, then taken off): **the usage history is
+  also copied to flash when a quota is first used up** (the invariant on the three saves has
+  the mechanism and what it leaves open). Until now the copy was written at day close and at
+  `stop` only, so after a power cut a quota used up since then was seeded from a copy in which
+  it still had room. With it: `_hist_save` removes a partial `.new` file and logs a line when a
+  write fails (it left the file and said nothing); the Settings text and the README name the
+  third save, and the Settings text no longer says the copy is "a few hundred kB at most" (the
+  sizes below).
   Tested: `tests/quota-full/run.sh`, 80 checks, on a Mac (dash, macOS awk and sed, bsdtar) and
   in a scratch folder under `/tmp` on an MT7621 (25.12.7) and a Filogic router (25.12.6), on
   each under busybox ash and tar, once with the router's gawk and GNU sed, grep and sort and
@@ -407,13 +407,34 @@ commit messages; use `192.0.2.x` placeholders.
   shared and 27 per-device elements on the MT7621, 2 shared on the other), and as it is it
   finds none used up, which was so. It costs a snapshot 0.12 to 0.18 s on the MT7621 and 0.014
   s on the Filogic router.
-  **Not yet done:** the engine installed on a router; a quota running out for real and a power
-  cut after it; a real nft listing with a per-device element used up. What to look for on a
-  router: the log line `a quota was used up: saving the usage history to flash` at the snapshot
-  after a quota runs out; `/etc/nft-limiter.hist.tgz` written at that minute and holding
-  `./quota.full`; no further write while the quota stays used up; and, after a reboot that runs
-  no `stop` (`reboot -f` goes around init's shutdown; not run here), the quota seeded at its
-  size.
+  **Seen live the same day on the MT7621 router (25.12.7), through an unclean reboot.** The
+  engine was put in place of v3.1.16's, with two throwaway rules at unused addresses, 1 024 000
+  bytes a day and block: one with a shared quota, one with a quota per device. The rebuild
+  wrote no copy. A virtual client (a veth pair, one end in the LAN bridge, the other in a
+  network namespace) used up both by pinging past the WAN port; nft printed both as `over 1000
+  kbytes used 1000 kbytes`, the per-device element too. The router's own next snapshot, 4
+  minutes later, logged `a quota was used up`, wrote the copy once for the two (4 s from the
+  snapshot's start to the file) and the copy held `quota.full` with both and 1.03 MB for each
+  in the open day. `reboot -f` followed 30 s later (no `stop` ran: the boot logged an unclean
+  shutdown and ubifs a recovery). After it the build seeded both at 1 024 000 bytes, 6 of 6
+  pings from each address were lost while a second address of the per-device rule with room had
+  6 of 6 answered, and neither the boot's snapshots nor one run by hand wrote the copy again.
+  Then the config file was restored, one rebuild, and v3.1.16's engine put back: 104 rule
+  lines, 41 sets and 7 classes as before.
+  **Open, older than NL-6, which now leans on it: `_hist_save` does not sync the new file
+  before it renames it.** On ubifs the rename can reach the flash before the data, which stay
+  in the page cache for up to about 35 s (`dirty_expire_centisecs` 3000,
+  `dirty_writeback_centisecs` 500 on that router), so a power cut in that time can leave an
+  empty copy in place of the last good one: the whole history and every seed. Read in ubifs's
+  own FAQ (change a file atomically: copy, sync, rename), not seen. The reboot above could not
+  show it: busybox's `reboot -f` syncs first unless given `-n` (`halt.c`, 1.37). The window may
+  be shorter in practice: `/proc/meminfo` listed 0 kB dirty within seconds of that save.
+  `fsync` is in OpenWrt's default busybox on 24.10 and 25.12.
+  Also seen there, not new: the limiter loads last at boot (S99), so with the WAN already
+  answering, a minute after the kernel started, no rule was in force yet; they were at two
+  minutes. Blocks and used-up quotas do not hold in between.
+  **Not yet done:** a household quota running out under it; a real power cut; a run on a
+  Filogic router's live rules beyond the read-only one.
   Measured the same day, read-only, on the three routers (all on v3.1.16): the flash copy is
   277 kB, 583 kB and 1.57 MB. The 583 kB one is on an MT7621 whose overlay `df` gives as 7568
   kB (ubifs), 4932 kB free. Packing its 3.7 MB of history to a pipe took 2.6 s there (the write
