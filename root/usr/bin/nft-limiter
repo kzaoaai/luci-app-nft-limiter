@@ -1421,12 +1421,24 @@ _hist_save_enabled() {
     [ "$(uci -q get "${NAME}.@${NAME}[0].hist_save")" != 0 ]
 }
 
+# _sync_file <file> -- wait until the file's data is on flash. A busybox
+#   built without fsync syncs everything instead.
+_sync_file() {
+    local rc
+    fsync "$1" 2>/dev/null; rc=$?
+    [ "$rc" = 127 ] && { sync; rc=$?; }
+    return $rc
+}
+
 # A copy that could not be written (flash full) leaves the last good one in
-# place and no partial file beside it.
+# place and no partial file beside it. The new copy is synced before it
+# takes the old one's name: ubifs can put the rename on flash ahead of the
+# data, and a power cut in between can leave an empty file, no history.
 _hist_save() {
     _hist_save_enabled || { rm -f "$HIST_SAVE"; return 0; }
     [ -d "$HIST_DIR" ] || return 0
-    tar -czf "${HIST_SAVE}.new" -C "$HIST_DIR" . 2>/dev/null && mv "${HIST_SAVE}.new" "$HIST_SAVE" && return 0
+    tar -czf "${HIST_SAVE}.new" -C "$HIST_DIR" . 2>/dev/null && _sync_file "${HIST_SAVE}.new" \
+        && mv "${HIST_SAVE}.new" "$HIST_SAVE" && return 0
     rm -f "${HIST_SAVE}.new"
     logger -t nft-limiter "usage history not saved to flash: writing $HIST_SAVE failed"
     return 1

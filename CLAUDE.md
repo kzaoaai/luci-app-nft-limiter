@@ -106,11 +106,12 @@ commit messages; use `192.0.2.x` placeholders.
   up (units, another package's quota, per-device elements), one save each time a quota runs out
   and none while it stays used up, the list left alone when nft or the counters cannot be read
   or no rules are loaded, the flash copy switched off and on again, a write that fails, the
-  snapshot that closes a day and `stop` (one write each), and two real `build_chain` runs with
-  a power cut between them (everything under the scratch `/var/run` deleted, the flash copy
-  kept), after which a shared and a per-device quota are seeded at their size. No
-  billing-period quota is seeded in it: `_period_start` needs the `date -d` of GNU or busybox,
-  which macOS lacks.
+  sync of a new copy before it takes the last one's name (and a sync that fails, and a busybox
+  without `fsync`), the snapshot that closes a day and `stop` (one write each), and two real
+  `build_chain` runs with a power cut between them (everything under the scratch `/var/run`
+  deleted, the flash copy kept), after which a shared and a per-device quota are seeded at
+  their size. No billing-period quota is seeded in it: `_period_start` needs the `date -d` of
+  GNU or busybox, which macOS lacks.
 - **A test on the maintainer's routers is not a stock test unless busybox's tools are
   forced.** Those routers have gawk and GNU sed as `awk` and `sed`; a stock install has
   busybox's. Put `awk() { busybox awk "$@"; }` and `sed() { busybox sed "$@"; }` at the top
@@ -308,11 +309,14 @@ commit messages; use `192.0.2.x` placeholders.
   its row (the quota's rule, or the pass or drop rule after it). A write that fails is not
   tried again at the next snapshot, since the quota is on the list all the same: on a nearly
   full flash a retry every 11 minutes would write what fits each time. `_hist_save` removes its
-  partial `.new` file and logs. With `hist_save` off nothing is read or written and the list is
-  removed, so switching it on saves once for what is used up then. The body file fw4 loads
-  (`FW4_BODY`) says whether the rules hold shared quotas or per-device sets: with none a
-  snapshot makes no nft call for this, else one `nft list quotas` and one `nft list set` for
-  each per-device set.
+  partial `.new` file and logs. It syncs the new file before the rename (`_sync_file`: busybox
+  `fsync`, or `sync` where that is not built in): on ubifs the rename can reach the flash
+  before the data, and a power cut in between can leave an empty copy in place of the last good
+  one. A sync that fails counts as a failed write. With `hist_save` off nothing is read or
+  written and the list is removed, so switching it on saves once for what is used up then. The
+  body file fw4 loads (`FW4_BODY`) says whether the rules hold shared quotas or per-device
+  sets: with none a snapshot makes no nft call for this, else one `nft list quotas` and one
+  `nft list set` for each per-device set.
   Not covered: an unclean reboot before the snapshot that would have seen the quota used up (up
   to about 11 minutes; with no NTP sync only a rebuild, `stop` and the Stats page take a
   snapshot); a quota that is partly used, which is still seeded from the last copy; and two
@@ -388,20 +392,22 @@ commit messages; use `192.0.2.x` placeholders.
   write fails (it left the file and said nothing); the Settings text and the README name the
   third save, and the Settings text no longer says the copy is "a few hundred kB at most" (the
   sizes below).
-  Tested: `tests/quota-full/run.sh`, 80 checks, on a Mac (dash, macOS awk and sed, bsdtar) and
-  in a scratch folder under `/tmp` on an MT7621 (25.12.7) and a Filogic router (25.12.6), on
-  each under busybox ash and tar, once with the router's gawk and GNU sed, grep and sort and
-  once with busybox's of all four, put ahead in PATH (21 to 27 s on the MT7621, 4 s on the
-  other). The v3.1.16 engine fails 41 of the checks on all three machines. On the Mac 20
+  Tested: `tests/quota-full/run.sh`, 80 checks before the sync below was added, on a Mac (dash,
+  macOS awk and sed, bsdtar) and in a scratch folder under `/tmp` on an MT7621 (25.12.7) and a
+  Filogic router (25.12.6), on each under busybox ash and tar, once with the router's gawk and
+  GNU sed, grep and sort and once with busybox's of all four, put ahead in PATH (21 to 27 s on
+  the MT7621, 4 s on the other). The v3.1.16 engine failed 41 of those checks on all three
+  machines. With the sync there are 90, run on the Mac only: v3.1.16's engine fails 47, and 25
   deliberately broken variants of the engine each fail it: units ignored (run on both routers
   too, with the same one failure), a save at every snapshot, no save, no guard for a boot, the
   flash switch not read, two writes at day close or at `stop`, the quotas read after the
   counters, no second reading after the rollover, the per-device sets left out, the list kept
-  outside the copy, a partial file left, and others. The other five suites, `dash -n` and `node
-  --check` pass. For the router runs `nft`, `tc`, `uci`, `ubus` and `logger` in PATH were stubs
-  that log and fail, under the suite's own; only the interface lookup of `_build_iface_set`
-  reached one. The routers' limiter rules, config, flash copy, boot links and staged changes
-  were the same before and after each run.
+  outside the copy, a partial file left, no sync, the sync after the rename, a failed sync
+  ignored, no fallback, and others. The other five suites, `dash -n` and `node --check` pass.
+  For the router runs `nft`, `tc`, `uci`, `ubus` and `logger` in PATH were stubs that log and
+  fail, under the suite's own; only the interface lookup of `_build_iface_set` reached one. The
+  routers' limiter rules, config, flash copy, boot links and staged changes were the same
+  before and after each run.
   `_quota_full` was also run read-only on both routers against the loaded rules and the real
   nft, with both tool sets: with the used-up test taken out it reads every quota nft lists (4
   shared and 27 per-device elements on the MT7621, 2 shared on the other), and as it is it
@@ -421,15 +427,17 @@ commit messages; use `192.0.2.x` placeholders.
   6 of 6 answered, and neither the boot's snapshots nor one run by hand wrote the copy again.
   Then the config file was restored, one rebuild, and v3.1.16's engine put back: 104 rule
   lines, 41 sets and 7 classes as before.
-  **Open, older than NL-6, which now leans on it: `_hist_save` does not sync the new file
-  before it renames it.** On ubifs the rename can reach the flash before the data, which stay
-  in the page cache for up to about 35 s (`dirty_expire_centisecs` 3000,
-  `dirty_writeback_centisecs` 500 on that router), so a power cut in that time can leave an
-  empty copy in place of the last good one: the whole history and every seed. Read in ubifs's
-  own FAQ (change a file atomically: copy, sync, rename), not seen. The reboot above could not
-  show it: busybox's `reboot -f` syncs first unless given `-n` (`halt.c`, 1.37). The window may
-  be shorter in practice: `/proc/meminfo` listed 0 kB dirty within seconds of that save.
-  `fsync` is in OpenWrt's default busybox on 24.10 and 25.12.
+  **Added after that run: the new copy is synced before it takes the old one's name** (the
+  invariant has why; older than NL-6, which leans on the copy). Until then the data could stay
+  in the page cache for up to about 35 s after the rename (`dirty_expire_centisecs` 3000,
+  `dirty_writeback_centisecs` 500 on that router). Read in ubifs's own FAQ (change a file
+  atomically: copy, sync, rename); an empty copy was never seen. The reboot above could not
+  show it: busybox's `reboot -f` syncs first unless given `-n` (`halt.c`, 1.37).
+  `/proc/meminfo` listed 0 kB dirty within seconds of that save, so the window may be shorter
+  in practice. `fsync` is in OpenWrt's default busybox on 24.10 and 25.12. On all three routers
+  busybox's `fsync` of the existing copy, through the overlay, answered 0, of a missing file 1,
+  and a command that does not exist 127, which is what the fallback looks for. The engine with
+  the sync has run on no router, and what the sync adds to a save there was not timed.
   Also seen there, not new: the limiter loads last at boot (S99), so with the WAN already
   answering, a minute after the kernel started, no rule was in force yet; they were at two
   minutes. Blocks and used-up quotas do not hold in between.

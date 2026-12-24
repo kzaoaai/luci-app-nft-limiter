@@ -49,6 +49,17 @@ tar() {
     command tar "$@"
 }
 saves() { grep -c '^-czf$' "$W/tarlog" 2>/dev/null; }
+# Each sync, with what the flash held at that moment: the file synced, the
+# copy under its final name, and whether the new file is a whole archive.
+# The real fsync runs where there is one; FSYNC_RC stands for an answer of
+# it (1 = an I/O error, 127 = a busybox without it).
+fsync() {
+    echo "fsync $1 $(sum "$HIST_SAVE") $(command tar -tzf "$1" >/dev/null 2>&1 && echo whole || echo partial)" >> "$W/synclog"
+    [ -z "$FSYNC_RC" ] || return "$FSYNC_RC"
+    [ -x /bin/fsync ] || return 0
+    command fsync "$1"
+}
+sync() { echo "sync" >> "$W/synclog"; }
 # The counters the snapshot reads: "key<TAB>value" lines from $W/vals, none
 # while no rules are loaded (as the real one), a failure on demand.
 _collect_values() {
@@ -89,7 +100,7 @@ qeset() {
 }
 vals() { : > "$W/vals"; while [ $# -ge 2 ]; do printf '%s\t%s\n' "$1" "$2" >> "$W/vals"; shift 2; done; }
 # One snapshot, 11 minutes after the last; $n is the flash writes it made.
-snap() { NOW=$((NOW + 660)); : > "$W/tarlog"; : > "$LOG"; : > "$W/nftlog"; snapshot; n=$(saves); }
+snap() { NOW=$((NOW + 660)); : > "$W/tarlog"; : > "$W/synclog"; : > "$LOG"; : > "$W/nftlog"; snapshot; n=$(saves); }
 hist_save() { sed "s/hist_save=[01]/hist_save=$1/" "$CFG" > "$CFG.new" && mv "$CFG.new" "$CFG"; }
 # A checksum, to tell whether a file changed. OpenWrt has md5sum and no
 # cksum; with neither, two empty answers would compare as equal.
@@ -127,7 +138,7 @@ BODYEOF
     quotas nftlim_q_0 "1000 kbytes" - nftlim_q_1 "1953125 kbytes" -
     qeset nftlim_qe_2 ""
     vals 'R|192.0.2.10|d' 1000
-    unset NFT_FAIL COLLECT_FAIL TAR_FAIL
+    unset NFT_FAIL COLLECT_FAIL TAR_FAIL FSYNC_RC
 }
 
 # --- unit: which quotas read as used up ---------------------------------
@@ -241,8 +252,31 @@ check "a failed write: tried once" 1 "$n"
 check "a failed write: the last good copy is kept" "$copy" "$(sum "$HIST_SAVE")"
 check "a failed write: no partial file" 0 "$(ls "$W/flash" | grep -c '\.new$')"
 check "a failed write: logged" 1 "$(grep -c 'usage history not saved to flash' "$LOG")"
+check "a failed write: nothing to sync" 0 "$(grep -c . "$W/synclog")"
 snap; check "a failed write: not tried again at the next snapshot" 0 "$n"
 unset TAR_FAIL
+
+# --- the copy is on flash before it takes the last good one's name -------
+loaded
+snap; snap
+quotas nftlim_q_0 "1000 kbytes" "1000 kbytes" nftlim_q_1 "1953125 kbytes" -
+snap; check "sync, before: a first copy" 1 "$n"
+copy=$(sum "$HIST_SAVE")
+quotas nftlim_q_0 "1000 kbytes" "1000 kbytes" nftlim_q_1 "1953125 kbytes" "1953125 kbytes"
+snap; check "a save syncs once: the new file, whole, the last copy still in place" \
+    "fsync $HIST_SAVE.new $copy whole" "$(cat "$W/synclog")"
+check "then the new copy takes the name" 1 "$([ "$copy" != "$(sum "$HIST_SAVE")" ] && [ ! -e "$HIST_SAVE.new" ] && echo 1 || echo 0)"
+copy=$(sum "$HIST_SAVE")
+qeset nftlim_qe_2 "198.51.100.5 quota over 1000 kbytes used 1000 kbytes"
+FSYNC_RC=1; snap; unset FSYNC_RC
+check "the sync fails: the last good copy is kept" "$copy" "$(sum "$HIST_SAVE")"
+check "the sync fails: no new file left" 0 "$(ls "$W/flash" | grep -c '\.new$')"
+check "the sync fails: logged" 1 "$(grep -c 'usage history not saved to flash' "$LOG")"
+check "the sync fails: no second kind of sync" 0 "$(grep -c '^sync$' "$W/synclog")"
+qeset nftlim_qe_2 "198.51.100.5 quota over 1000 kbytes used 1000 kbytes, 198.51.100.6 quota over 1000 kbytes used 1000 kbytes"
+FSYNC_RC=127; snap; unset FSYNC_RC
+check "no fsync in busybox: sync in its place" 1 "$(grep -c '^sync$' "$W/synclog")"
+check "no fsync in busybox: the copy is saved, all four listed" 4 "$(command tar -xzOf "$HIST_SAVE" ./quota.full | grep -c .)"
 
 # The only used-up quota gets room again: the list goes, and its next
 # run-out saves.
