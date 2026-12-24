@@ -491,9 +491,26 @@ commit messages; use `192.0.2.x` placeholders.
   `fs_fsys.c`; the file's time was not looked at on the router), so apk's own output line
   `Installing file to etc/config/nft-limiter.apk-new` is what tells that an install wrote
   it; one left by an earlier install is written again.
-  Not shown by either run: limits, blocks or quotas acting on traffic afterwards (rule text,
-  rates and sizes were compared, counters and quota use were not); a boot; the LuCI pages in
-  a browser.
+  **From v3.1.15 with changes staged, the same day: they stayed staged.** The second
+  Filogic router (25.12.6), 5 lines staged for two other configs: install.sh, fetched and
+  run the same way, 23 s, `(1/1) Upgrading luci-app-nft-limiter (3.1.15-r1 -> 3.1.16-r1)`.
+  The same 33 checks, all passed: the staged lines and `/etc/config` as before, the other
+  282 packages, the 51 rules, 15 sets, the limits' rates, the quotas' sizes, the 5 HTB
+  classes, the filters, the triggers and the boot links the same, no other daemon
+  restarted, no firewall reload. A quota's use, read by hand before and after, was carried
+  through both rebuilds and counted on (208.7 MB, then 217.7 MB a minute later). The old
+  hang could not be met there, the router having no rule with the `unreserved` target: in
+  the v3.1.15 engine only `start` and `status` run the init script, and of the callers
+  with no init script above them (`unresync` from the dhcp hook and trigger, `tcsync` from
+  a LAN ifup, `snapshot` from the ntp hook, the read wrapper) only `unresync` reaches
+  `start`, and only with such a rule. Two readers went through that path and the script
+  first, each finding checked by a second: no blocker. One fix to the check script came
+  of it: nft prints no `used` for a quota with no use, so a comparison of quota sizes
+  deletes ` used N <unit>` and does not replace it, or a quota's first traffic reads as a
+  change (that router had one such quota).
+  Not shown by any of the three runs: limits, blocks or quotas acting on traffic afterwards
+  (rule text, rates and sizes were compared; counters were not, and quota use on the last
+  router only); a boot; the LuCI pages in a browser.
   Open, same age, not fixed: the package's post-install does not reload rpcd (install.sh
   restarts it; `apk add` by hand does not), and it ends in `rm -f /tmp/luci-*`, which fails
   if a directory matches.
