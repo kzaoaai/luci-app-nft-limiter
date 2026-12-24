@@ -429,6 +429,18 @@ commit messages; use `192.0.2.x` placeholders.
   procd's, which the new package's `start` holds while it waits for the engine's. That
   router has no rule with the `unreserved` target, and no limiter process was running when
   apk started.
+  **Released 2026-12-24** (CI took 9 minutes; the release is Latest). Both published
+  packages read on a Mac, installed nowhere yet: they are 3.1.16-r1; the apk's file list, its
+  install scripts and the file list it ships for itself are the tested build's; every
+  packaged file of the apk and of the ipk equals the tag's commit by md5 (`nftctl.js` with
+  the version stamped in); and against the build that was installed on the router only
+  `nftctl.js` differs. Before the tag: the six suites, and three readers, one on the text
+  the push made public, one on the release's consistency (the workflow, README, install.sh
+  and these notes against the code) and one on eight install, upgrade and removal paths,
+  each finding checked by a second. Nothing held the release and the third found nothing
+  new. Left from it: install.sh's refusal message still reads as if the release saved staged
+  changes (it goes with the guard), and the Makefile's description says 25.12+ while a
+  24.10 package is built.
   Open, same age, not fixed: the package's post-install does not reload rpcd (install.sh
   restarts it; `apk add` by hand does not), and it ends in `rm -f /tmp/luci-*`, which fails
   if a directory matches.
