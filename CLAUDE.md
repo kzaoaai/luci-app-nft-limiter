@@ -52,10 +52,11 @@ commit messages; use `192.0.2.x` placeholders.
   `uci commit <config>` or `uci revert <config>`, then run it again. It is served from `main`,
   so the guard took effect without a release. v3.1.16 leaves staged changes staged at install
   (the one commit left on that path, of `firewall` when the engine removes an include from
-  v2.0.0 or older, is skipped while anything is staged for `firewall`). Take the
+  v2.0.0 or older, is skipped while anything is staged for `firewall`). One install with
+  changes staged has left them staged on a router (2026-12-24, a test build, by hand with
+  `apk add --allow-untrusted <file>`, since the guard refuses it: Current state). Take the
   guard out (with `tests/install-guard`, the README's sentence and install.sh's comment) once
-  v3.1.16 is Latest and one install with changes staged has left them staged on a router;
-  that install is by hand (`apk add --allow-untrusted <file>`), since the guard refuses it.
+  v3.1.16 is Latest.
   Until then `apk add`/`opkg install` by hand and LuCI's Software page still install v3.1.15
   unguarded.
 - Checks: `dash -n` and `ssh <router> 'sh -n' <` for shell; `node --check` for JS. Dry-run
@@ -375,11 +376,11 @@ commit messages; use `192.0.2.x` placeholders.
   apk ships for itself (`/lib/apk/packages/luci-app-nft-limiter.list`, the one
   `default_postinst` reads) has 15 lines and none under `/etc/uci-defaults/`; v3.1.15's has
   those two. The init script and the engine inside both are the commit's, byte for byte.
-  The lock fix below is not in that build.
-  **Not yet done:** an install of the built package with changes staged, a real upgrade
-  from v3.1.4 or older, 24.10 with opkg, an image build and a sysupgrade with the package
-  built in (the last three read only). install.sh's guard stays until the install is seen
-  on a router.
+  The lock fix below is not in that build; it is in the one that was installed (the
+  paragraph after it).
+  **Not yet done:** a real upgrade from v3.1.4 or older, 24.10 with opkg, an image build and
+  a sysupgrade with the package built in (the last three read only). install.sh's guard
+  stays until v3.1.16 is Latest.
   **Also in it: the lock-order hang the reviews found** (older than this change; the
   invariant "The engine never runs the init script" has the mechanism). The engine's `start`
   and `status` read the boot links themselves and no longer run the init script. Tested:
@@ -399,6 +400,34 @@ commit messages; use `192.0.2.x` placeholders.
   the lock's text, and its reading covers `/etc/rc.d` and service managers), one accepted
   (the reading is not serialised with an `enable` in flight, in the invariant). Not run: the
   hang itself, two real processes each waiting for the other.
+  **Installed with changes staged, 2026-12-24: they stayed staged.** The test build of both
+  changes (CI on `main` at `a51add3`, 1.6.0-r1; every packaged file of the apk and of the
+  ipk equals the commit's by md5, file lists and install scripts as in the first build) went
+  onto a Filogic router (25.12.6, apk-tools 3.0.5) over v3.1.15 by hand, `apk add
+  --no-network --allow-untrusted <file>`, 3 s, with 10 lines staged in `/tmp/.uci` for two
+  other configs by another package. apk calls it a downgrade, the placeholder version being
+  the lower one, and takes it without a flag. Afterwards the staged lines were the same
+  (their hash, and the names, sizes and times of the files in `/tmp/.uci`), no file in
+  `/etc/config` had been written, and the installed file list named nothing under
+  `/etc/uci-defaults` (2 before). The post-upgrade's `start` did run: the rules file was
+  written during the install. The same before and after: the 73 rules (text compared,
+  counters aside), the sets, the 7 shaper classes with no counter gone down, the shaper and
+  redirect filters, both procd triggers, the boot links, the processes of dnsmasq, rpcd,
+  netifd, hostapd, uhttpd and odhcpd, and the firewall's state file. Every file of the
+  package on the router matched the build by md5. 23 checks, all passed; the same script
+  run first with no install failed the four that only an install can pass. Three readers
+  went through the script before it ran, each finding checked by a second.
+  Learned on the way. apk (3.0.5) writes `/etc/config/nft-limiter.apk-new` at every upgrade
+  on a router whose config differs from the packaged default, whether or not the default
+  changed: it compares the file on disk with the old package's and with the new one's, never
+  those two with each other (seen in apk's output; the reason read by a reviewer in
+  summaries of its `database.c`, not in the file itself). Going back to v3.1.15 with
+  `apk add` runs its post-upgrade and so its `uci commit`: not a way back while anything is
+  staged. And an upgrade from v3.1.15 or older can meet the old hang once (read, not run):
+  an old engine already rebuilding with no init script above it holds its lock and asks for
+  procd's, which the new package's `start` holds while it waits for the engine's. That
+  router has no rule with the `unreserved` target, and no limiter process was running when
+  apk started.
   Open, same age, not fixed: the package's post-install does not reload rpcd (install.sh
   restarts it; `apk add` by hand does not), and it ends in `rm -f /tmp/luci-*`, which fails
   if a directory matches.
