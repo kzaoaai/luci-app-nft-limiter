@@ -425,7 +425,7 @@ commit messages; use `192.0.2.x` placeholders.
   router has no rule with the `unreserved` target, and no limiter process was running when
   apk started.
   **Released 2026-12-24** (CI took 9 minutes; the release is Latest). Both published
-  packages read on a Mac, installed nowhere yet: they are 3.1.16-r1; the apk's file list, its
+  packages read on a Mac before any install: they are 3.1.16-r1; the apk's file list, its
   install scripts and the file list it ships for itself are the tested build's; every
   packaged file of the apk and of the ipk equals the tag's commit by md5 (`nftctl.js` with
   the version stamped in); and against the build that was installed on the router only
@@ -441,7 +441,28 @@ commit messages; use `192.0.2.x` placeholders.
   Run against stubs on a Mac (the removed test turned round, not kept), for apk and for
   opkg, with changes staged for three configs and with none: it installs, never calls uci,
   and ends with the rpcd restart and the service's start; the guarded script given the same
-  test refuses the staged case. Not yet run: install.sh on a router with changes staged.
+  test refuses the staged case.
+  **install.sh run with changes staged, 2026-12-24: they stayed staged.** On the Filogic
+  router that had the test build (25.12.6, apk-tools 3.0.5), the 10 lines still staged for
+  two other configs: install.sh was fetched there with the system wget from `main` (the
+  repository's by md5) and run from the file, 11 s, `(1/1) Upgrading luci-app-nft-limiter
+  (1.6.0-r1 -> 3.1.16-r1)`. Afterwards the staged lines were the same (their hash, and the
+  names, sizes and times of the files in `/tmp/.uci`) and no file in `/etc/config` had been
+  written. Every file of the package matched the release's by md5. The other 408 installed
+  packages and the rest of `/etc/apk/world` were unchanged (apk's plan was simulated first,
+  and again after an `apk update`). The same before and after: the rules (text compared,
+  counters aside), the sets, the shaper classes with no counter gone down, the filters, both
+  procd triggers and the boot links. No other daemon was restarted and the firewall was not
+  reloaded; rpcd came back on ubus and the read wrapper answered through it; the limiter
+  logged nothing. 30 checks, all passed; two readers went through the script first, each
+  finding checked by a second. Not shown by it: that install.sh's own `start` rebuilt as
+  well as the post-upgrade's (one rebuild satisfies every check; the rules file was written
+  in the second install.sh returned); the piped form `wget -qO- ... | sh`; the package's
+  download through the system wget (curl is installed there); a dependency being installed;
+  and install.sh on a router still on v3.1.15 or older with changes staged (this one already
+  had the new file list). Not read: whether install.sh's rpcd restart drops a LuCI
+  session's unsaved changes, which rpcd keeps per session under `/var/run/rpcd` (no session
+  had any at the time).
   Open, same age, not fixed: the package's post-install does not reload rpcd (install.sh
   restarts it; `apk add` by hand does not), and it ends in `rm -f /tmp/luci-*`, which fails
   if a directory matches.
