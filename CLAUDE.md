@@ -535,8 +535,10 @@ commit messages; use `192.0.2.x` placeholders.
   its MAC from the neighbour table and made the set; the rebuild without the rule left it in
   the table, empty and unreferenced (41 sets before the test, 42 after; deleted by hand).
   Rebuilds keep those sets on purpose (Invariants) and `stop` deletes them all, so one stays
-  until a `stop` or until the table is deleted. Whether a firewall reload removes it was not
-  checked.
+  until a `stop` or until the table is deleted. A firewall reload should leave it too: fw4's
+  `reload` only flushes the table's rules (`flush table inet fw4`) and deletes its flowtable,
+  while `stop` and `restart` delete the table (read in firewall4 2025.03.17's script and
+  template on that router, 2026-12-24; not run).
 - v3.1.15 (2026-12-18): fixes NL-1, NL-2, NL-8 and LV-10 of the 2026-12-13 review.
   **A target with leading zeros no longer breaks rebuilds.** `$(( ))` reads `08` as a bad octal
   number and ends the shell: a `/08` prefix ended every rebuild (NL-1), and a zero-padded octet
