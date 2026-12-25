@@ -437,7 +437,7 @@ commit messages; use `192.0.2.x` placeholders.
 
 ## Current state
 
-- Unreleased (2026-12-25, to be v3.1.18): **a family-switch login could run any command as
+- v3.1.18 (2026-12-25): **a family-switch login could run any command as
   root** (the invariant on the environment), **one bad value no longer stops every later change**
   (the invariant on values nft refuses), and quota resets. Also in it: a leading zero in the
   billing day (`08`) or in the months kept ended the snapshot; a clock change closed the day a
@@ -469,9 +469,23 @@ commit messages; use `192.0.2.x` placeholders.
   caller's program as root (uid=0); the new wrapper and the read wrapper run it never. RouterAR's
   live limiter (rules, config, staged uci, counters, flash copy, boot links, procd) was byte-for-byte
   the same before and after.
+  **Released 2026-12-25** (CI ~15 min; the release is Latest, both assets 3.1.18-r1, apk and ipk).
+  **Installed on RouterAR the same night** (25.12.6, from v3.1.17 with install.sh fetched from
+  `main`, its md5 matched to the repo and run from the file; 33 s, `(1/1) Upgrading
+  luci-app-nft-limiter (3.1.17-r1 -> 3.1.18-r1)`). All eight package files (engine, the three
+  libexec wrappers, `nft-limiter/switch.sh`, the init script and the two ACLs) equal the tag's
+  commit by md5. **Five other configs had uci changes staged (adblock-fast, dhcp, network, rpcd,
+  wireless); they were byte-identical after** (the install commits nothing). The same before and
+  after: the live config, the chain body (104 rule comments, counters aside), the 56 objects, the
+  7 HTB classes, the 14 redirect filters, the boot links, the procd entry, the flash copy, and no
+  quota's use gone down (q_4 rose by live traffic). Changed as intended: the keys file's third
+  column appeared (was 8 blank, now 3 blank / 4 `day` / 1 `day,each`); `.apk-new` was written and
+  removed. The read wrapper answered `chain` (code 0) and refused `chain flush` (code 2) through
+  `ubus call file exec`, the switch's `list` ran, the service was enabled and `status` returned 0,
+  and the upgrade logged nothing. Router1 and RouterLeb still run v3.1.17.
   **Not done:** a real rpcd login in a browser (only `ubus call file exec` as root was used), the
-  pages in a browser, a used-up household quota, a real power cut, and an actual install/upgrade
-  from v3.1.17 (its keys file has no third column and its history no `period.start`).
+  pages in a browser, a used-up household quota under v3.1.18, a real power cut, and the install on
+  Router1 and RouterLeb.
 - v3.1.17 (2026-12-24): **the usage history is also copied to flash when a quota is first used
   up** (NL-6), **and a new copy is synced before it replaces the last one** (the invariant on
   the three saves has the mechanism and what it leaves open). Until now the copy was written at
