@@ -456,21 +456,21 @@ commit messages; use `192.0.2.x` placeholders.
   Tested on a Mac (dash, macOS awk and sed): the eight suites and `tests/page-html`, `dash -n`,
   `node --check`; v3.1.17 fails the new checks of `bad-values`, `quota-reset`, `read-switch`,
   `old-flag` and `page-html`.
-  **Verified on a router (RouterAR, 25.12.6), read-only, nothing installed or loaded**, from a
+  **Verified on a router (a Filogic, 25.12.6), read-only, nothing installed or loaded**, from a
   scratch `/tmp` copy with its paths redirected and `nft -f`/`tc`/`ip`/`ubus`/`logger` stubbed
   (the real `nft -c -f`, `nft list`, `uci`, busybox ash, and both the router's gawk/GNU tools and
   busybox's forced): engine-input, bad-values, quota-full, quota-reset, read-switch and
   FleetView's plugin-stub pass under both tool sets (read-switch's two ACL checks need python3,
   which the router lacks; they pass on the Mac), and the lock-order and old-flag on-router suites
-  pass. On RouterAR's own limiter config the new engine writes a rules body byte-identical to
+  pass. On that router's own limiter config the new engine writes a rules body byte-identical to
   v3.1.17's (real `cmp`, both tool sets) and the real `nft -c` takes it; of 54 target forms the
   engine and the real `nft -c` now agree on every one. The N093 hole was shown closed on the
   router: through `ubus call file exec` the **old** switch wrapper, given a crafted `env`, ran the
-  caller's program as root (uid=0); the new wrapper and the read wrapper run it never. RouterAR's
+  caller's program as root (uid=0); the new wrapper and the read wrapper run it never. That router's
   live limiter (rules, config, staged uci, counters, flash copy, boot links, procd) was byte-for-byte
   the same before and after.
   **Released 2026-12-25** (CI ~15 min; the release is Latest, both assets 3.1.18-r1, apk and ipk).
-  **Installed on RouterAR the same night** (25.12.6, from v3.1.17 with install.sh fetched from
+  **Installed on one Filogic router the same night** (25.12.6, from v3.1.17 with install.sh fetched from
   `main`, its md5 matched to the repo and run from the file; 33 s, `(1/1) Upgrading
   luci-app-nft-limiter (3.1.17-r1 -> 3.1.18-r1)`). All eight package files (engine, the three
   libexec wrappers, `nft-limiter/switch.sh`, the init script and the two ACLs) equal the tag's
@@ -482,10 +482,10 @@ commit messages; use `192.0.2.x` placeholders.
   column appeared (was 8 blank, now 3 blank / 4 `day` / 1 `day,each`); `.apk-new` was written and
   removed. The read wrapper answered `chain` (code 0) and refused `chain flush` (code 2) through
   `ubus call file exec`, the switch's `list` ran, the service was enabled and `status` returned 0,
-  and the upgrade logged nothing. Router1 and RouterLeb still run v3.1.17.
+  and the upgrade logged nothing. The other two routers still run v3.1.17.
   **Not done:** a real rpcd login in a browser (only `ubus call file exec` as root was used), the
   pages in a browser, a used-up household quota under v3.1.18, a real power cut, and the install on
-  Router1 and RouterLeb.
+  the other two routers.
 - v3.1.17 (2026-12-24): **the usage history is also copied to flash when a quota is first used
   up** (NL-6), **and a new copy is synced before it replaces the last one** (the invariant on
   the three saves has the mechanism and what it leaves open). Until now the copy was written at
