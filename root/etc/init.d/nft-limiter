@@ -21,7 +21,10 @@ NAME=nft-limiter
 # would emit harmless "ubus service delete" noise since this service runs no
 # daemon. on goes through procd's start: that is what registers
 # service_triggers (the config reload and the dhcp trigger), and a router
-# booted with the limiter off has none registered until something does.
+# booted with the limiter off has none registered until something does. So
+# does reapply when procd has no entry for the service (stopped in System >
+# Startup, or enabled there and never started): with the rules loaded and no
+# trigger, a change saved in LuCI would not be applied.
 #   on     : enable on boot and load the rules now
 #   off    : disable on boot and remove the rules
 #   reapply: rebuild the rules now; no-op when disabled
@@ -52,6 +55,9 @@ EXTRA_HELP="        on      Enable the limiter (enable on boot, load rules)
 OLD_FLAG="/etc/config/nft-limiter.@nft-limiter[0].enabled"
 # "off" once carry_old_flag has switched the limiter off in this run.
 CARRIED=
+# The engine's own exit status from start_service: procd's start returns that
+# of its ubus call.
+ENGINE_RC=0
 
 carry_old_flag() {
     local flag
@@ -84,12 +90,22 @@ off() {
     nft-limiter stop
 }
 
+# False only when procd answers and has no entry for this service.
+registered() {
+    local out
+    out=$(ubus call service list '{"name":"nft-limiter"}' 2>/dev/null) || return 0
+    case "$out" in ''|*'"nft-limiter"'*) return 0 ;; esac
+    return 1
+}
+
 # Does nothing while disabled, but for one case: the carry-over has just
 # switched the limiter off, and rules an earlier start loaded must go with it.
+# Returns the engine's status either way; the family switch goes by it.
 reapply() {
     carry_old_flag
     if enabled; then
-        nft-limiter start
+        if registered; then nft-limiter start
+        else start; return $ENGINE_RC; fi
     elif [ "$CARRIED" = "off" ]; then
         nft-limiter stop
     fi
@@ -108,6 +124,7 @@ start_service() {
     else
         nft-limiter stop
     fi
+    ENGINE_RC=$?
 }
 
 # rc.common's restart is stop + start; rebuild atomically instead.

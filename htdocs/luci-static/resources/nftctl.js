@@ -25,6 +25,20 @@ return baseclass.extend({
             .then(function(out) { return (out && /"chain":/.test(out)) ? out : null; });
     },
 
+    // What the last rebuild refused or left out, or null when it took the
+    // whole config: { refused: <why> } or { skipped: [ [rule number, value] ] }.
+    problem: function() {
+        return L.resolveDefault(fs.exec_direct(READ, ['state']), null).then(function(out) {
+            var res = { refused: null, skipped: [] };
+            String(out || '').split('\n').forEach(function(line) {
+                var f = line.split('\t');
+                if (f[0] === 'refused') res.refused = f[1] || '?';
+                else if (f[0] === 'skipped' && f.length > 2) res.skipped.push([ f[1], f[2] ]);
+            });
+            return (res.refused || res.skipped.length) ? res : null;
+        });
+    },
+
     // Run an init verb (on/off/reapply) then refresh the block.
     runAction: function(box, cmd) {
         var self = this;
@@ -59,9 +73,9 @@ return baseclass.extend({
 
     refresh: function(box) {
         var self = this;
-        return Promise.all([ this.isEnabled(), this.probe() ])
+        return Promise.all([ this.isEnabled(), this.probe(), this.problem() ])
             .then(function(res) {
-                self.fill(box, res[0], res[1]);
+                self.fill(box, res[0], res[1], res[2]);
                 if (typeof(self.onUpdate) == 'function')
                     self.onUpdate(res[0], res[1]);
             });
@@ -70,7 +84,9 @@ return baseclass.extend({
     // (Re)render the inner content of the status box for one pass.
     //   enabled : master on/off -> Running/Stopped
     //   out     : raw nft chain output (null if not loaded) -> rule-count detail
-    fill: function(box, enabled, out) {
+    //   problem : problem() of the last rebuild -> a line for each thing the
+    //             rules in force do not have, though the config does
+    fill: function(box, enabled, out, problem) {
         var self = this;
         var stateTxt = enabled ? _('Running') : _('Stopped');
         var color    = enabled ? '#4CAF50' : '#f44336';
@@ -81,6 +97,16 @@ return baseclass.extend({
         var detail = null;
         if (enabled && out === null)
             detail = _('no rules loaded');
+        var alerts = [];
+        if (enabled && problem) {
+            if (problem.refused)
+                alerts.push((out === null
+                    ? _('The rules could not be loaded: %s')
+                    : _('The last change was not applied and the rules from before it are still in force: %s')).format(problem.refused));
+            problem.skipped.forEach(function(s) {
+                alerts.push(_('Rule %s: "%s" is not an address and was left out').format(s[0], s[1]));
+            });
+        }
 
         // Grey out the button that would not change anything: Enable while
         // running, Disable and Restart while stopped.
@@ -102,6 +128,8 @@ return baseclass.extend({
                 self.inline || ''
             ]),
             detail ? E('div', { 'style': 'color:#666;margin-top:.2em' }, detail) : '',
+            alerts.length ? E('div', { 'class': 'alert-message warning', 'style': 'margin:.4em 0' },
+                alerts.map(function(a) { return E('div', {}, [ a ]); })) : '',
             self.extra || '',
             E('div', { 'style': 'margin-top:.6em' }, [
                 btn(_('Enable'),  'cbi-button-apply',    'on',      enabled),  ' ',

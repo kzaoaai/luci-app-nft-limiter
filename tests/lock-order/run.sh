@@ -75,7 +75,7 @@ check "boot link names are the init script's START and STOP" \
     "/etc/rc.d/S${START}nft-limiter|/etc/rc.d/K${STOP}nft-limiter" "${BOOT_START:-unset}|${BOOT_STOP:-unset}"
 
 BOOT_START="$W/rc.d/S99nft-limiter"; BOOT_STOP="$W/rc.d/K10nft-limiter"
-NFT_FILE="$W/run/nft.nft"; UNRES_FILE="$W/run/unres"
+NFT_FILE="$W/run/nft.nft"; STATE_FILE="$W/run/state"; UNRES_FILE="$W/run/unres"
 check_firewall_hook() { echo "hook" >> "$LOG"; }
 build_chain() { echo "build" >> "$LOG"; }
 logger() { echo "logger $*" >> "$LOG"; }

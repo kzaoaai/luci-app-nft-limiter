@@ -80,6 +80,12 @@ HIST_HOURLY_DAYS=45
 HIST_DAILY_DAYS=400   # default; the "Keep history for (months)" setting overrides
 # UTC offset at the last build; the ntp hotplug hook rebuilds on a change.
 TZOFF_FILE="/var/run/nft-limiter.tzoff"
+
+# What the last rebuild had to say, for the page: "refused<TAB><why>" when it
+# was given up (the rules in force are older than the config), or one line
+# "skipped<TAB><rule number><TAB><value>" for each value it left out. No file:
+# nothing to say.
+STATE_FILE="/var/run/nft-limiter.state"
 # The unreserved target's pools and reserved addresses at the last build;
 # "unresync" rebuilds only when they changed.
 UNRES_FILE="/var/run/nft-limiter.unres"
@@ -167,6 +173,74 @@ _ip4_to_int() {
 }
 
 # -----------------------------------------------------------------------
+# _target_ok <target> -- true for what nft takes as an address here: IPv4,
+#   IPv6, a CIDR or a range of either, or "unreserved". Anything else (a MAC
+#   address, a host name, a mistyped IPv6 address) makes nft refuse the whole
+#   transaction, so _emit_device leaves it out and says so.
+# -----------------------------------------------------------------------
+_target_ok() {
+    local a="${1%%-*}" b="${1#*-}" si ei pfx
+    case "$1" in
+        unreserved) return 0 ;;
+        *:*) _ip6_ok "$1" ;;
+        */*-*|*-*/*) return 1 ;;
+        *-*)
+            si=$(_ip4_to_int "$a") && ei=$(_ip4_to_int "$b") && [ "$ei" -ge "$si" ] ;;
+        */*)
+            pfx="${1#*/}"
+            _ip4_to_int "${1%%/*}" >/dev/null || return 1
+            case "$pfx" in ''|*[!0-9]*) return 1 ;; esac
+            [ "${#pfx}" -le 3 ] || return 1
+            _strip0 "$pfx"
+            [ "$_dec" -le 32 ] ;;
+        *) _ip4_to_int "$1" >/dev/null ;;
+    esac
+}
+
+# _ip6_ok <target> -- the IPv6 half of _target_ok: eight groups of up to four
+#   hex digits, "::" at most once for one group or more, the last two groups
+#   also as a dotted quad; a prefix length of 0 to 128, or a range of two,
+#   the lower first. addr() gives the address as 32 hex digits, "" for none.
+_ip6_ok() {
+    printf '%s\n' "$1" | awk '
+        function groups(s,  n, i, g) {
+            hex = ""; if (s == "") return 0
+            n = split(s, g, ":")
+            for (i = 1; i <= n; i++) {
+                if (g[i] !~ /^[0-9A-Fa-f]+$/ || length(g[i]) > 4) return -1
+                hex = hex substr("0000", length(g[i]) + 1) tolower(g[i]) }
+            return n }
+        function addr(s,  i, a, b, q, h) {
+            if (s ~ /\./) {
+                if (s !~ /::/) return ""   # nft takes a dotted quad only in a ::-form
+                if (s !~ /:[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) return ""
+                a = s; sub(/^.*:/, "", a); split(a, q, ".")
+                for (i = 1; i <= 4; i++) if (length(q[i]) > 3 || q[i] + 0 > 255) return ""
+                sub(/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/, sprintf("%x:%x", q[1] * 256 + q[2], q[3] * 256 + q[4]), s) }
+            i = index(s, "::")
+            if (!i) return groups(s) == 8 ? hex : ""
+            a = groups(substr(s, 1, i - 1)); h = hex; b = groups(substr(s, i + 2))
+            if (a < 0 || b < 0 || a + b > 7) return ""
+            for (i = a + b; i < 8; i++) h = h "0000"
+            return h hex }
+        { n = split($0, r, "-")
+          if (n == 2) { lo = addr(r[1]); hi = addr(r[2]); ok = lo != "" && hi != "" && ("x" lo) <= ("x" hi) }
+          else if (n == 1) {
+              m = split($0, p, "/")
+              ok = m <= 2 && addr(p[1]) != "" && (m == 1 || (p[2] ~ /^[0-9]+$/ && length(p[2]) <= 3 && p[2] + 0 <= 128)) }
+          else ok = 0 }
+        END { exit !(NR == 1 && ok) }'
+}
+
+# _mac_ok <mac> -- true for six pairs of lowercase hex digits.
+_mac_ok() {
+    case "$1" in
+        [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) return 0 ;;
+    esac
+    return 1
+}
+
+# -----------------------------------------------------------------------
 # _mbit_to_kb <mbit> -- Mbit/s to whole kbytes/s for nft. A positive rate
 #   that would round to 0 becomes 1, since 0 means "no limit" here.
 # -----------------------------------------------------------------------
@@ -200,9 +274,7 @@ _resolve_mac() {
     [ -z "$mac" ] && \
         mac=$(ip -4 neigh show "$ip" 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "lladdr") { print $(i+1); exit } }')
     mac=$(echo "$mac" | tr 'A-F' 'a-f')
-    case "$mac" in
-        [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) echo "$mac" ;;
-    esac
+    _mac_ok "$mac" && echo "$mac"
 }
 
 # -----------------------------------------------------------------------
@@ -467,8 +539,11 @@ _dir_lines() {
     fi
     # Quota: a rule that consumes the row's quota and, once it is used up,
     # drops (block) or drops above the throttle rate (throttle). Placed
-    # first, so each packet counts against the quota once.
-    if [ -n "$_q_name" ] && [ "$block" != "1" ]; then
+    # first, so each packet counts against the quota once. With a quota per
+    # device this one is for the row's IPv6 traffic alone.
+    local shared="$_q_name"
+    [ -n "$_qe_name" ] && case "$t" in dl|ul) shared="" ;; esac
+    if [ -n "$shared" ] && [ "$block" != "1" ]; then
         if [ -n "$_q_throttle" ] && [ -n "$_qtag" ] && [ "${t#dl}" != "$t" ]; then
             # Shape mode: past the quota, downloads go to the throttle class.
             _counter "${t}_qpass"
@@ -566,18 +641,21 @@ _rule_lines() {
     local in_if="meta iifname { ${_iface_set} }" out_if="meta oifname { ${_iface_set} }"
     local ldl="${OBJ_PREFIX}${idx}_dl" lul="${OBJ_PREFIX}${idx}_ul"
     # Rows covering several addresses (subnet, range, list) also count per
-    # address, for the Stats breakdown. No verdict, so placed first.
-    local acct="${OBJ_PREFIX}acct_${idx}"
+    # address, for the Stats breakdown. No verdict, so placed first. So does
+    # one IPv4 address with a quota of its own beside IPv6 targets: its use
+    # after a reboot comes from these records, and the IPv6 quota's is the rest.
+    local acct="${OBJ_PREFIX}acct_${idx}" v4acct=""
+    case "$v4" in *[,/-]*) v4acct=1 ;; ?*) [ -n "$_qe_name" ] && v4acct=1 ;; esac
     # The unreserved target: the DHCP pools, less the reserved devices.
     local um_in="$in_if ip daddr @${OBJ_PREFIX}unres ip daddr != @${OBJ_PREFIX}res"
     local um_out="$out_if ip saddr @${OBJ_PREFIX}unres ip saddr != @${OBJ_PREFIX}res"
-    case "$v4" in *[,/-]*) ;; *) [ -n "$unres" ] ;; esac && {
+    [ -n "$v4acct$unres" ] && {
         _acct_set "${acct}_dl" ipv4_addr dl; _acct_set "${acct}_ul" ipv4_addr ul
     }
-    case "$v4" in *[,/-]*)
+    [ -n "$v4acct" ] && {
         printf '        %s ip daddr %s %supdate @%s_dl { ip daddr } comment "dev_%s_acct"\n' "$in_if" "$v4" "$prefix" "$acct" "$idx"
         printf '        %s ip saddr %s %supdate @%s_ul { ip saddr } comment "dev_%s_acct"\n' "$out_if" "$v4" "$prefix" "$acct" "$idx"
-    ;; esac
+    }
     if [ -n "$unres" ]; then
         printf '        %s %supdate @%s_dl { ip daddr } comment "dev_%s_acct"\n' "$um_in" "$prefix" "$acct" "$idx"
         printf '        %s %supdate @%s_ul { ip saddr } comment "dev_%s_acct"\n' "$um_out" "$prefix" "$acct" "$idx"
@@ -735,14 +813,19 @@ _collect_dev() {
     config_get week "$cfg" week
     _time_and_day_expr "$ts" "$te" "$week"
     [ -n "$_time_expr$_day_expr" ] && always=0
-    # A list's specificity is the total of its members' address counts.
+    # A list's specificity is the total of its members' address counts. A
+    # value _emit_device will leave out does not count: a mistyped range would
+    # put a single device's block after its subnet's accept.
     local t n count=0
+    set -f
     for t in $target; do
+        t=$(_norm4 "$t"); _target_ok "$t" || continue
         n=$(_target_addr_count "$t") || n=4294967296
         count=$(( count + n ))
     done
-    [ -n "$target" ] && \
-        printf '%s\t%s\t%s\n' "$count" "$always" "$_cfg_idx" >> "$_order_list"
+    set +f
+    [ -z "$target" ] || \
+        printf '%s\t%s\t%s\n' "$count" "$always" "$_cfg_idx" >> "$_order_list" || _wfail=1
     _cfg_idx=$((_cfg_idx + 1))
 }
 
@@ -752,10 +835,20 @@ _collect_dev() {
 # -----------------------------------------------------------------------
 _emit_device() {
     local idx="$1"
-    local target download upload block mac timestart timeend week dl_kb ul_kb t m macs=""
+    local target download upload block mac timestart timeend week dl_kb ul_kb t m macs="" good=""
     target=$(uci -q get "${NAME}.@device[${idx}].target")
     [ -z "$target" ] && return 0
-    target=$(for t in $target; do _norm4 "$t"; done)
+    # What nft would refuse is left out and named; a rule left with no target
+    # is left out whole, never written with an empty match.
+    set -f
+    for t in $target; do
+        t=$(_norm4 "$t")
+        if _target_ok "$t"; then good="${good:+$good }$t"
+        else _note skipped "$(( idx + 1 ))" "$t"; fi
+    done
+    set +f
+    target="$good"
+    [ -z "$target" ] && return 0
     download=$(uci  -q get "${NAME}.@device[${idx}].download")
     upload=$(uci    -q get "${NAME}.@device[${idx}].upload")
     block=$(uci     -q get "${NAME}.@device[${idx}].block")
@@ -767,9 +860,14 @@ _emit_device() {
     ul_kb=$(_mbit_to_kb "$upload")
     # IPv6 companion rules for the row's single-IPv4 members whose MAC is
     # known: the MACs LuCI saved ('mac' list), plus any resolved now.
+    set -f
     for m in $mac; do
+        t=$(echo "$m" | tr 'A-F' 'a-f')
+        _mac_ok "$t" || { _note skipped "$(( idx + 1 ))" "$m"; continue; }
+        m="$t"
         case " $macs " in *" $m "*) ;; *) macs="${macs:+$macs }$m" ;; esac
     done
+    set +f
     for t in $target; do
         n=$(_ip4_to_int "$t") || continue
         m=$(_resolve_mac "$t" "")
@@ -799,20 +897,33 @@ _emit_device() {
     qrate=$(uci -q get "${NAME}.@device[${idx}].quota_rate")
     _q_name=""; _q_throttle=""; _qe_name=""
     qb=$(awk -v g="${quota:-0}" 'BEGIN { printf "%.0f", g * 1000000000 }')
-    local cnt=0 els n
+    local cnt=0 els n has6="" each="" kind="" was=""
+    [ -n "$macs" ] && has6=1
+    case "$target" in *:*) has6=1 ;; esac
     for t in $target; do
         n=$(_target_addr_count "$t") || n=4294967296
         cnt=$(( cnt + n ))
     done
-    if [ "$qb" -gt 0 ] 2>/dev/null && [ "${block:-0}" != 1 ] && [ "$cnt" -gt 1 ] \
-            && [ "$(uci -q get "${NAME}.@device[${idx}].quota_each")" = 1 ]; then
+    if [ "$qb" -gt 0 ] 2>/dev/null && [ "${block:-0}" != 1 ]; then
+        kind="$qper"
+        [ "$cnt" -gt 1 ] && [ "$(uci -q get "${NAME}.@device[${idx}].quota_each")" = 1 ] \
+            && { each=1; kind="$qper,each"; }
+        # The live use counts for the new quota only if the old one counted
+        # the same thing: the same period, shared or per device alike. If not
+        # it is taken from the history. A keys file from before v3.1.18 does
+        # not say, and is taken as unchanged.
+        was=$(awk -F '\t' -v k="$_rowkey" '$2 == k && $3 != "" { print $3; exit }' "$KEYS_FILE" 2>/dev/null)
+        [ "${was:-$kind}" = "$kind" ] && was=""
+    fi
+    if [ -n "$each" ]; then
         # One quota per address: a dynamic set whose elements carry their own
         # quota, seeded with each address's use this period (live set, else
         # the history's per-address records), plus per-address throttles.
         _qe_name="${OBJ_PREFIX}qe_${idx}"; _qe_bytes=$qb
-        els=$(awk -F '\t' -v k="$_rowkey" '$1 == "E" && $2 == k { print $3, $4 }' "$_carry_file")
+        els=""
+        [ -n "$was" ] || els=$(awk -F '\t' -v k="$_rowkey" '$1 == "E" && $2 == k { print $3, $4 }' "$_carry_file")
         [ -n "$els" ] || els=$(_quota_used_addrs "$_rowkey" "$qper")
-        els=$(echo "$els" | awk -v q="$qb" 'NF == 2 && $2 > 0 && !seen[$1]++ { printf "%s%s quota over %s bytes used %.0f bytes", s, $1, q, ($2 + 0 > q + 0) ? q : $2; s = ", " }')
+        els=$(echo "$els" | awk -v q="$qb" 'NF == 2 && $1 !~ /:/ && $2 > 0 && !seen[$1]++ { printf "%s%s quota over %s bytes used %.0f bytes", s, $1, q, ($2 + 0 > q + 0) ? q : $2; s = ", " }')
         [ -n "$els" ] && els=" elements = { $els };"
         printf '    set %s { type ipv4_addr; flags dynamic; size 4096;%s }\n' "$_qe_name" "$els" >> "$_obj_file"
         # A throttle to 0 (or to no number) is a block: nft refuses a limit
@@ -824,10 +935,20 @@ _emit_device() {
                 printf '    set %sqel_%s_%s { type ipv4_addr; flags dynamic; size 4096; }\n' "$OBJ_PREFIX" "$idx" "$t" >> "$_obj_file"
             done
         fi
-    elif [ "$qb" -gt 0 ] 2>/dev/null && [ "${block:-0}" != 1 ]; then
+    fi
+    # The shared quota. With a quota per device it is for IPv6, one of the
+    # same size for all of the row's devices: an IPv6 address says little
+    # about the device (a phone has several and changes them).
+    if [ -n "$kind" ] && [ -n "$has6" -o -z "$each" ]; then
         _q_name="${OBJ_PREFIX}q_${idx}"
-        qused=$(awk -F '\t' -v k="$_rowkey" '$1 == "Q" && $2 == k { print $3; exit }' "$_carry_file")
-        [ -n "$qused" ] || qused=$(_quota_used "$_rowkey" "$qper")
+        qused=""
+        [ -n "$was" ] || qused=$(awk -F '\t' -v k="$_rowkey" '$1 == "Q" && $2 == k { print $3; exit }' "$_carry_file")
+        if [ -z "$qused" ]; then
+            qused=$(_quota_used "$_rowkey" "$qper")
+            # Of a row with a quota per device, what is not its IPv4 addresses'.
+            [ -z "$each" ] || qused=$(_quota_used_addrs "$_rowkey" "$qper" | awk -v u="$qused" '
+                $1 !~ /:/ { u -= $2 } END { printf "%.0f", (u > 0) ? u : 0 }')
+        fi
         qused=$(awk -v u="${qused:-0}" -v q="$qb" 'BEGIN { printf "%.0f", (u + 0 > q + 0) ? q : u }')
         printf '    quota %s { over %s bytes used %s bytes }\n' "$_q_name" "$qb" "$qused" >> "$_obj_file"
         _q_rate_kb=$(_mbit_to_kb "${qrate:-1}")
@@ -839,7 +960,7 @@ _emit_device() {
             done
         fi
     fi
-    printf '%s\t%s\n' "$idx" "$_rowkey" >> "${KEYS_FILE}.new"
+    printf '%s\t%s\t%s\n' "$idx" "$_rowkey" "$kind" >> "${KEYS_FILE}.new"
     _time_and_day_expr "$timestart" "$timeend" "$week"
     _rule_lines "$idx" "$target" "$dl_kb" "$ul_kb" "${block:-0}" "$macs" "$_time_expr" "$_day_expr"
 }
@@ -1055,10 +1176,36 @@ _tc_apply() {
 }
 
 # -----------------------------------------------------------------------
+# _note skipped <rule number> <value> -- log a value left out of the rules and
+#   keep it for the page (STATE_FILE, printed by nft-limiter-read state).
+# _refuse <why> -- the same for a rebuild that is given up: the rules in force
+#   stay. The next good rebuild, or stop, replaces or removes what is kept.
+# -----------------------------------------------------------------------
+_note() {
+    local v
+    v=$(printf '%s' "$3" | tr -cd 'A-Za-z0-9:./_-' | cut -c1-64)
+    logger -t nft-limiter "rule $2: '$v' is not an address and was left out"
+    printf '%s\t%s\t%s\n' "$1" "$2" "$v" >> "${STATE_FILE}.new"
+}
+
+_refuse() {
+    logger -t nft-limiter "rebuild refused: $1; the rules in force are unchanged"
+    printf 'refused\t%s\n' "$1" > "$STATE_FILE"
+    rm -f "${STATE_FILE}.new"
+}
+
+# -----------------------------------------------------------------------
 # build_chain -- flush and rebuild the complete QoS chain from UCI config
 # -----------------------------------------------------------------------
 build_chain() {
-    _cfg_idx=0
+    # config_load skips what it cannot parse and `uci get` then answers
+    # nothing at all, so a broken file read as one with no rules in it.
+    if ! uci -q export "$NAME" >/dev/null; then
+        _refuse "/etc/config/$NAME cannot be read (a syntax error?)"
+        return 1
+    fi
+    _cfg_idx=0; _wfail=0
+    rm -f "${STATE_FILE}.new"
     config_load "$NAME"
     _build_iface_set
 
@@ -1099,10 +1246,14 @@ build_chain() {
             while read -r _cnt _always _didx; do
                 _emit_device "$_didx"
             done >> "$rules_file"
-            : > "$_emit_ok"
+            echo ok > "$_emit_ok"
         }
-        if [ ! -f "$_emit_ok" ]; then
-            logger -t nft-limiter "rebuild refused: a rule could not be written; the rules in force are unchanged"
+    fi
+    # The marker holds a word because a full /tmp still lets an empty file
+    # be made. _wfail: a row that did not get onto the list above.
+    if [ -s "$_order_list" ] || [ "$_wfail" = 1 ]; then
+        if [ ! -s "$_emit_ok" ] || [ "$_wfail" = 1 ]; then
+            _refuse "a rule could not be written (is /tmp full?)"
             rm -f "$_order_list" "$_emit_ok" "$rules_file" "$_obj_file" "$_learn_file" \
                 "$_carry_file" "$_tags_new" "${KEYS_FILE}.new"
             return 1
@@ -1143,7 +1294,7 @@ build_chain() {
         sort -u "$_learn_file"
         cat "$rules_file"
         printf '}\n'
-    } > "${FW4_BODY}.new"
+    } > "${FW4_BODY}.new" || _wfail=1
     # The history keys a non-zero carried count went to (see SEED_FILE),
     # by the tag to key mapping of _collect_values. A key gets "dn" with
     # "d" since which passes tag no class is not known here; the snapshot
@@ -1195,13 +1346,22 @@ build_chain() {
             printf 'delete set inet %s %s\n' "$NFT_TABLE" "$name"
         done
         printf 'table inet %s {\n    include "%s"\n}\n' "$NFT_TABLE" "${FW4_BODY}.new"
-    } > "$NFT_FILE"
+    } > "$NFT_FILE" || _wfail=1
+    # Both files end in a closing brace. On a full /tmp they are cut short, or
+    # empty, and nft accepts that: it would drop every rule.
+    if [ "$_wfail" = 1 ] || [ "$(tail -n 1 "${FW4_BODY}.new")" != '}' ] || [ "$(tail -n 1 "$NFT_FILE")" != '}' ]; then
+        _refuse "the rules could not be written (is /tmp full?)"
+        rm -f "$_tags_new" "${FW4_BODY}.new"
+        return 1
+    fi
     # Check the transaction before anything changes. The shaper is rebuilt
     # first (below), so a transaction the kernel then refused left the old
     # rules tagging for classes that were gone: those rows ran unshaped
     # until the next good rebuild.
-    if ! nft -c -f "$NFT_FILE"; then
-        logger -t nft-limiter "rebuild refused by nft; the rules in force are unchanged"
+    local err
+    if ! err=$(nft -c -f "$NFT_FILE" 2>&1); then
+        printf '%s\n' "$err" >&2
+        _refuse "nft: $(printf '%s\n' "$err" | sed -n '/Error/{s/^.*Error: *//p;q;}' | cut -c1-200)"
         rm -f "$_tags_new"
         return 1
     fi
@@ -1220,7 +1380,7 @@ build_chain() {
         rm -f "$_tags_new"
         _tc_teardown
     fi
-    nft -f "$NFT_FILE" || return 1
+    nft -f "$NFT_FILE" || { _refuse "nft could not load the rules"; return 1; }
     # Now that no rule tags for them, the classes and filters left over
     # from tags the new rules do not use.
     [ "$_shape" = 1 ] && _tc_prune
@@ -1229,6 +1389,7 @@ build_chain() {
     if [ -f "${SEED_FILE}.new" ]; then mv "${SEED_FILE}.new" "$SEED_FILE"; else rm -f "$SEED_FILE"; fi
     rm -f /var/run/nft-limiter.fresh    # its row-based list, before v3.1.12
     if [ -f "${UNRES_FILE}.new" ]; then mv "${UNRES_FILE}.new" "$UNRES_FILE"; else rm -f "$UNRES_FILE"; fi
+    if [ -f "${STATE_FILE}.new" ]; then mv "${STATE_FILE}.new" "$STATE_FILE"; else rm -f "$STATE_FILE"; fi
     date +%z > "$TZOFF_FILE"
 }
 
@@ -1277,7 +1438,7 @@ stop() {
     for name in $(_list_objects set); do
         nft delete set inet "${NFT_TABLE}" "$name" 2>/dev/null
     done
-    rm -f "$NFT_FILE" "$TZOFF_FILE" "$FW4_BODY" "$KEYS_FILE" "$SEED_FILE" "$UNRES_FILE"
+    rm -f "$NFT_FILE" "$TZOFF_FILE" "$FW4_BODY" "$KEYS_FILE" "$SEED_FILE" "$UNRES_FILE" "$STATE_FILE"
 }
 
 status() {
@@ -1505,7 +1666,7 @@ _delta_line() {
 }
 
 snapshot() {
-    local now off cur line hs ds closed_h closed_d full fullrc=1 save=0
+    local now off cur line hs ds dopen closed_h closed_d full fullrc=1 save=0
     _hist_restore
     mkdir -p "$HIST_DIR"
     now=$(date +%s)
@@ -1530,6 +1691,13 @@ snapshot() {
     echo "$line" >> "$HIST_DIR/fine.log"
     off=$(_tz_seconds)
     hs=$(( now - (now + off) % 3600 )); ds=$(( now - (now + off) % 86400 ))
+    # A clock change moves the start of the same local day by the change, an
+    # hour as a rule. The open day keeps the start it has: taken for a new
+    # day it would be closed early and its daily quotas reset once more.
+    dopen=$(head -n 1 "$HIST_DIR/day.acc" 2>/dev/null)
+    case "$dopen" in ''|*[!0-9]*) ;; *)
+        [ $(( ds - dopen )) -le 7200 ] && [ $(( dopen - ds )) -le 7200 ] && ds=$dopen ;;
+    esac
     closed_h=$(echo "$line" | _acc_add "$HIST_DIR/hour.acc" "$hs" "$HIST_DIR/hourly.log")
     closed_d=$(echo "$line" | _acc_add "$HIST_DIR/day.acc" "$ds" "$HIST_DIR/daily.log")
     [ "$closed_h" = 1 ] && _prune "$HIST_DIR/fine.log" $(( HIST_FINE_DAYS * 86400 )) "$HIST_DIR/fine.cut" 3600
@@ -1538,6 +1706,7 @@ snapshot() {
         local months
         months=$(uci -q get "${NAME}.@${NAME}[0].hist_months")
         case "$months" in ''|*[!0-9]*) months=0 ;; esac
+        _strip0 "$months"; months=$_dec
         [ "$months" -gt 0 ] && HIST_DAILY_DAYS=$(( months * 31 ))
         _prune "$HIST_DIR/daily.log" $(( HIST_DAILY_DAYS * 86400 )) "$HIST_DIR/daily.cut" 86400
         _quota_rollover
@@ -1549,6 +1718,7 @@ snapshot() {
     # cut or a reboot that runs no stop cannot seed it from an older copy,
     # in which it still had room. One write a snapshot at most; the daily
     # save above covers it, and so does the one in stop.
+    [ -s "$HIST_DIR/period.start" ] || _period_mark
     if [ "$fullrc" = 0 ] && _quota_full_mark "$full" && [ "$save" = 0 ]; then
         save=1
         [ -n "$_hist_no_save" ] || logger -t nft-limiter "a quota was used up: saving the usage history to flash"
@@ -1562,7 +1732,10 @@ snapshot() {
 #   has fewer days (a period on the 31st starts on 30 April, 28 February).
 _period_day() {
     local pd last
-    pd=$(uci -q get "${NAME}.@${NAME}[0].period_day"); pd=${pd:-1}
+    pd=$(uci -q get "${NAME}.@${NAME}[0].period_day")
+    case "$pd" in ''|*[!0-9]*) pd=1 ;; esac
+    _strip0 "$pd"; pd=$_dec
+    [ "${#pd}" -le 2 ] && [ "$pd" -ge 1 ] || pd=1
     last=$(awk -v y="$1" -v m="$2" 'BEGIN { split("31 28 31 30 31 30 31 31 30 31 30 31", d, " ")
         n = d[m]; if (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) n = 29; print n }')
     [ "$pd" -gt "$last" ] && pd=$last
@@ -1581,17 +1754,53 @@ _period_start() {
     date -d "$(printf '%04d-%02d-%02d 00:00' "$y" "$m" "$(_period_day "$y" "$m")")" +%s
 }
 
+# _period_mark -- keep which billing period the period quotas count, as
+#   "<period day> <start>" in $HIST_DIR/period.start (part of the flash
+#   copy). Returns 0 when a later period than the one kept has begun, 1 when
+#   none has, 2 when there is nothing to compare with (the caller then goes
+#   by the day of the month): no file yet, another period day set since, or no
+#   start to be had.
+#   A kept start later than this one means a clock that is behind now or was
+#   ahead then, and nothing here says which. So it is kept, marked "odd", and
+#   counts for nothing until the period it names is over.
+_period_mark() {
+    local f="$HIST_DIR/period.start" day start was="" wasday="" odd="" rc=2
+    day=$(uci -q get "${NAME}.@${NAME}[0].period_day")
+    case "$day" in ''|*[!0-9]*) day=1 ;; esac
+    start=$(_period_start 2>/dev/null)
+    case "$start" in ''|*[!0-9]*) return 2 ;; esac
+    [ -s "$f" ] && read -r wasday was odd < "$f"
+    case "$was" in ''|*[!0-9]*) wasday="" ;; esac
+    if [ "$wasday" = "$day" ]; then
+        # Half a day, so that a new time zone is not a new period.
+        if [ "$start" -gt $(( was + 43200 )) ]; then rc=0
+        elif [ "$start" -lt $(( was - 43200 )) ]; then
+            [ -n "$odd" ] || echo "$day $was odd" > "$f"
+            return 2
+        elif [ -z "$odd" ]; then return 1; fi
+    fi
+    echo "$day $start" > "$f"
+    return $rc
+}
+
 # _quota_rollover -- at the first snapshot of a new local day, reset the
-#   daily quotas, and the billing-period ones when a period starts today.
-#   (Up to one snapshot interval, ~11 min, after midnight.)
+#   daily quotas, and the billing-period ones when a period has begun since
+#   the last reset: today as a rule, earlier when the router was off over
+#   the period's first day. (Up to one snapshot interval, ~11 min, after
+#   midnight.)
 _quota_rollover() {
-    local name idx per pd today m
+    local name idx per pd today m newp=""
     m=$(date +%m); pd=$(_period_day "$(date +%Y)" "${m#0}")
     today=$(date +%d); today=${today#0}
+    _period_mark
+    case $? in
+        0) newp=1 ;;
+        2) [ "$today" = "$pd" ] && newp=1 ;;
+    esac
     for name in $(_list_objects quota); do
         idx="${name#${OBJ_PREFIX}q_}"
         per=$(uci -q get "${NAME}.@device[${idx}].quota_period")
-        if [ "${per:-day}" = day ] || [ "$today" = "$pd" ]; then
+        if [ "${per:-day}" = day ] || [ -n "$newp" ]; then
             nft reset quota inet "$NFT_TABLE" "$name" >/dev/null 2>&1
         fi
     done
@@ -1599,7 +1808,7 @@ _quota_rollover() {
         case "$name" in "${OBJ_PREFIX}qe_"*) ;; *) continue ;; esac
         idx="${name#${OBJ_PREFIX}qe_}"
         per=$(uci -q get "${NAME}.@device[${idx}].quota_period")
-        if [ "${per:-day}" = day ] || [ "$today" = "$pd" ]; then
+        if [ "${per:-day}" = day ] || [ -n "$newp" ]; then
             nft flush set inet "$NFT_TABLE" "$name" >/dev/null 2>&1
         fi
     done

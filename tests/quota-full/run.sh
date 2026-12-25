@@ -30,7 +30,7 @@ grep -q '^case "\$1" in' "$ENGINE" || { echo "no dispatch in $ENGINE"; exit 2; }
 mkdir -p "$W/run" "$W/flash"
 . "$W/engine.sh"
 NFT_FILE="$W/run/nft.nft"; FW4_BODY="$W/run/fw4.nft"; KEYS_FILE="$W/run/keys"
-SEED_FILE="$W/run/seeded"; UNRES_FILE="$W/run/unres"; TZOFF_FILE="$W/run/tzoff"
+STATE_FILE="$W/run/state"; SEED_FILE="$W/run/seeded"; UNRES_FILE="$W/run/unres"; TZOFF_FILE="$W/run/tzoff"
 TAGS_FILE="$W/run/tags"; HIST_DIR="$W/run/hist"; HIST_SAVE="$W/flash/hist.tgz"
 LIST="$HIST_DIR/quota.full"
 TAB=$(printf '\t')

@@ -44,6 +44,7 @@ uci() {
              awk -F'|' -v OFS='|' -v o="$_o" -v n="$_n" '$2 == o { $2 = n } { print }' "$CFG" > "$CFG.new" && mv "$CFG.new" "$CFG" ;;
         revert) : ;;
         show) : ;;
+        export) [ ! -f "$CFG.broken" ] ;;
         *) echo "uci $*" >> "$LOG" ;;
     esac
 }

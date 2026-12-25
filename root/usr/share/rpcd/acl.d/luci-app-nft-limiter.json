@@ -12,7 +12,8 @@
 		"write": {
 			"uci": [ "nft-limiter" ],
 			"file": {
-				"/etc/init.d/nft-limiter": [ "exec" ]
+				"/etc/init.d/nft-limiter": [ "exec" ],
+				"/usr/libexec/nft-limiter-ctl": [ "exec" ]
 			}
 		}
 	}

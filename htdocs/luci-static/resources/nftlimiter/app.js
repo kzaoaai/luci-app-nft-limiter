@@ -52,7 +52,7 @@ function buildFooter() {
                 'href': j.html_url || (REPO_URL + '/releases'),
                 'target': '_blank', 'rel': 'noreferrer',
                 'style': 'color:#4CAF50;font-weight:bold'
-            }, '· ' + _('Update available:') + ' v' + latest));
+            }, [ '· ' + _('Update available:') + ' v' + latest ]));
             footer.appendChild(E('div', {
                 'style': 'margin-top:.5em'
             }, [
@@ -239,6 +239,22 @@ function networkTargets(networks) {
 var UNRES_LABEL = _('Unreserved devices');
 function targetLabel(t) { return t === 'unreserved' ? UNRES_LABEL : t; }
 
+// True for an IPv6 address: eight groups of up to four hex digits, "::" at
+// most once for one group or more. A MAC address or a mistyped address is
+// not one; the engine leaves such a target out of the rules.
+function isIp6(s) {
+    var groups = function(part) {
+        if (part === '') return 0;
+        var g = part.split(':');
+        return g.every(function(x) { return /^[0-9a-fA-F]{1,4}$/.test(x); }) ? g.length : -1;
+    };
+    var halves = String(s).split('::');
+    var head = groups(halves[0]);
+    if (halves.length === 1) return head === 8;
+    var tail = groups(halves[1]);
+    return halves.length === 2 && head >= 0 && tail >= 0 && head + tail <= 7;
+}
+
 // Accept a single IPv4/IPv6, a v4/v6 CIDR, or an IPv4 range a.b.c.d-e.f.g.h,
 // or "unreserved".
 // The backend (root/usr/bin/nft-limiter) handles all of these natively.
@@ -250,8 +266,8 @@ function validateTarget(value) {
     if (cidr && isIp4(cidr[1]) && +cidr[2] <= 32) return true;
     var rng = v.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})-(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
     if (rng && isIp4(rng[1]) && isIp4(rng[2]) && ip4ToInt(rng[1]) <= ip4ToInt(rng[2])) return true;
-    if (v.indexOf(':') !== -1 && /^[0-9a-fA-F:]+(\/\d{1,3})?$/.test(v)) return true;
-    return false;
+    var six = v.match(/^([0-9a-fA-F:]+)(?:\/(\d{1,3}))?$/);
+    return !!six && isIp6(six[1]) && (six[2] == null || +six[2] <= 128);
 }
 
 // A CIDR whose address is not on its block boundary (192.168.1.100/28)
@@ -297,7 +313,8 @@ function parseStats(text) {
         if (!line.trim()) return;
         var data;
         try { data = JSON.parse(line); } catch (e) { return; }
-        if (n === 0) counters = {};
+        // With no chain loaded the first line is "null".
+        if (n === 0 && data && data.nftables) counters = {};
         // Shape mode: the tc class list (a JSON array, handle 1:<hex tag>).
         if (Array.isArray(data)) {
             data.forEach(function(c) {
@@ -401,8 +418,8 @@ function createStats(hints) {
             // outside its hours, so it shows its window instead of claiming
             // to be blocking (the router's clock decides, not the browser's).
             var now = function(rate, dropRate, blocked) {
-                if (blocked) return dropRate > 0 ? E('span', { 'class': 'nftl-limiting' }, _('blocked, trying'))
-                    : (d.when ? _('block %s').format(d.when) : _('blocked'));
+                if (blocked) return [ dropRate > 0 ? E('span', { 'class': 'nftl-limiting' }, _('blocked, trying'))
+                    : (d.when ? _('block %s').format(d.when) : _('blocked')) ];
                 var out = [ fmtRate(rate) ];
                 if (dropRate > 0) out.push(E('div', { 'class': 'nftl-limiting' }, _('limiting')));
                 return out;
@@ -428,7 +445,7 @@ function createStats(hints) {
             if (hasDetail && open[id]) d.detail.forEach(function(a) {
                 var name = hostName(a.addr);
                 rows.push(E('tr', { 'class': 'tr nftl-sub' }, [
-                    E('td', { 'class': 'td' }, name ? (name + ' — ' + a.addr) : a.addr),
+                    E('td', { 'class': 'td' }, [ name ? (name + ' — ' + a.addr) : a.addr ]),
                     E('td', { 'class': 'td' }, fmtRate(a.downRate)),
                     E('td', { 'class': 'td' }, fmtRate(a.upRate)),
                     E('td', { 'class': 'td' }, fmtBytes(a.down)),
@@ -595,7 +612,7 @@ function createUsage(hints) {
                 detail.forEach(function(a) {
                     var name = hostName(a.addr);
                     rows.push(E('tr', { 'class': 'tr nftl-sub' }, [
-                        E('td', { 'class': 'td' }, name ? (name + ' \u2014 ' + a.addr) : a.addr),
+                        E('td', { 'class': 'td' }, [ name ? (name + ' \u2014 ' + a.addr) : a.addr ]),
                         E('td', { 'class': 'td' }, fmtBytes(a.d)),
                         E('td', { 'class': 'td' }, fmtBytes(a.u)),
                         E('td', { 'class': 'td' }, ''), E('td', { 'class': 'td' }, '')
@@ -637,7 +654,7 @@ function createUsage(hints) {
             if (!m) return;
             var n = m[1];
             ifRows.push(E('tr', { 'class': 'tr' }, [
-                E('td', { 'class': 'td' }, n),
+                E('td', { 'class': 'td' }, [ n ]),
                 E('td', { 'class': 'td' }, fmtBytes(T['I|' + n + '|rx'] || 0)),
                 E('td', { 'class': 'td' }, fmtBytes(T['I|' + n + '|tx'] || 0)),
                 E('td', { 'class': 'td' }, fmtBytes((T['I|' + n + '|rx'] || 0) + (T['I|' + n + '|tx'] || 0))),
@@ -670,16 +687,25 @@ function createUsage(hints) {
 // Quota usage, from the live quota objects (nftlim_q_<row index>).
 function quotaTable(quotas) {
     var devs = uci.sections('nft-limiter', 'device');
+    var perDevice = {};
+    quotas.forEach(function(q) { if (q.addr) perDevice[q.name] = true; });
+    // One address has no use for a quota per device: its quota is the shared one.
+    devs.forEach(function(dev, i) {
+        var list = toList(dev.target);
+        if (dev.quota_each === '1' && (list.length > 1 || /[\/-]|^unreserved$/.test(list[0] || ''))) perDevice['nftlim_q_' + i] = true;
+    });
     var rows = quotas.filter(function(q) { return /^nftlim_q_\d+$/.test(q.name); }).map(function(q) {
         var dev = devs[+q.name.substr(9)] || {};
         var used = q.used || 0, limit = q.bytes || 0, pct = limit ? Math.min(100, used / limit * 100) : 0;
-        // A per-device quota row (q.addr): one per device, from history's third line.
-        var label = (dev.comment || toList(dev.target).map(targetLabel).join(', ')) + (q.addr ? ' \u00b7 ' + q.addr : '');
+        // A per-device quota row (q.addr): one per device, from history's third
+        // line. The rule's own quota object then counts IPv6 (see quota_each).
+        var label = (dev.comment || toList(dev.target).map(targetLabel).join(', '))
+            + (q.addr ? ' \u00b7 ' + q.addr : (perDevice[q.name] ? ' \u00b7 ' + _('IPv6, all devices') : ''));
         // A throttle to 0 is a block (the engine writes it as one).
         var action = (dev.quota_action === 'throttle' && +(dev.quota_rate || 1) > 0)
             ? _('then %s Mbit/s').format(dev.quota_rate || '1') : _('then blocked');
         return E('tr', { 'class': 'tr' }, [
-            E('td', { 'class': 'td' }, label),
+            E('td', { 'class': 'td' }, [ label ]),
             E('td', { 'class': 'td' }, [
                 E('div', { 'class': 'nftl-qbar' }, E('div', {
                     'class': 'nftl-qfill' + (pct >= 100 ? ' nftl-qfull' : ''), 'style': 'width:' + pct.toFixed(1) + '%'
@@ -687,7 +713,7 @@ function quotaTable(quotas) {
                 E('div', { 'class': 'nftl-qtext' }, _('%s of %s').format(fmtBytes(used), fmtBytes(limit)))
             ]),
             E('td', { 'class': 'td' }, dev.quota_period === 'period' ? _('this billing period') : _('today')),
-            E('td', { 'class': 'td' }, pct >= 100 ? E('strong', {}, action) : action)
+            E('td', { 'class': 'td' }, [ pct >= 100 ? E('strong', {}, [ action ]) : action ])
         ]);
     });
     if (!rows.length) return '';
@@ -1044,18 +1070,18 @@ return view.extend({
         networkTargets(networks).forEach(function(n) {
             netNames[n.val] = n.name;
             o.value(n.val, E('span', { 'title': _('Whole network') }, [
-                E('strong', {}, n.name), ' \u2014 ' + n.val
+                E('strong', {}, [ n.name ]), ' \u2014 ' + n.val
             ]));
         });
         namedDevices.concat(unnamedDevices).forEach(function(d) { o.value(d.val, deviceLabel(d.label, d.ip)); });
         o.textvalue = function(section_id) {
-            return toList(this.cfgvalue(section_id)).map(function(val) {
+            return '%h'.format(toList(this.cfgvalue(section_id)).map(function(val) {
                 if (val === 'unreserved') return UNRES_LABEL;
                 if (netNames[val]) return netNames[val] + ' \u2014 ' + val;
                 var name = hints.getHostnameByIPAddr(val)
                         || hints.getHostnameByIP6Addr(val);
                 return name ? (name + ' \u2014 ' + val) : val;
-            }).join(', ');
+            }).join(', '));
         };
 
         // Block: drop all of the device's WAN traffic (both directions, IPv4
@@ -1151,7 +1177,7 @@ return view.extend({
         };
         o.depends('quota_action', 'throttle');
         o = s.option(form.Flag, 'quota_each', _('Quota Per Device'),
-            _('For a rule covering several devices (a list, subnet, range or Unreserved devices): each device gets the whole quota and is throttled or blocked on its own once it is used up. Off: they share one quota. Counts IPv4 traffic.'));
+            _('For a rule covering several devices (a list, subnet, range or Unreserved devices): each device gets the whole quota and is throttled or blocked on its own once it is used up. Off: they share one quota. Each device\'s quota counts its IPv4 traffic; the rule\'s IPv6 traffic has one more quota of the same size, shared by its devices.'));
         o.modalonly = true;
         o = s.option(form.Flag, 'quota_only', _('Quota Only'),
             _('For a rule with no Block and no speeds: until the quota is used up, the device stays under the rule that would apply without this one (a broader rule, else the global limit) instead of being exempt from them.'));
@@ -1174,17 +1200,29 @@ return view.extend({
         };
 
         // On save, record each single-IPv4 rule's MAC so the backend can add
-        // IPv6 rules even while the device is offline at boot. Unknown or
-        // non-host targets clear it (the backend then falls back to leases
-        // and the neighbour table). Runs after the form is parsed, so a
+        // IPv6 rules even while the device is offline at boot. A device the
+        // router does not know right now keeps the MAC stored for it while
+        // the rule's targets are what they were; a rule whose targets changed
+        // gets only what is known now (for the rest the backend falls back to
+        // leases and the neighbour table). Runs after the form is parsed, so a
         // target edited in this save is seen.
+        var savedTargets = {};
+        uci.sections('nft-limiter', 'device').forEach(function(dev) {
+            savedTargets[dev['.name']] = toList(dev.target).join(' ');
+        });
         this.fillMacs = function() {
             uci.sections('nft-limiter', 'device').forEach(function(dev) {
-                var macs = [];
+                var macs = [], unknown = false, targets = toList(dev.target).join(' ');
                 toList(dev.target).forEach(function(t) {
                     var mac = isIp4(t) ? macByIp4[t] : null;
                     if (mac && macs.indexOf(mac) < 0) macs.push(mac);
+                    if (isIp4(t) && !mac) unknown = true;
                 });
+                if (unknown && savedTargets[dev['.name']] === targets)
+                    toList(dev.mac).forEach(function(m) {
+                        if (macs.indexOf(m.toLowerCase()) < 0) macs.push(m.toLowerCase());
+                    });
+                savedTargets[dev['.name']] = targets;
                 if (macs.length) {
                     if (toList(dev.mac).join(' ') !== macs.join(' '))
                         uci.set('nft-limiter', dev['.name'], 'mac', macs);
@@ -1228,7 +1266,7 @@ return view.extend({
             var anchor = ev.currentTarget;
             if (tip && tip.anchor === anchor) { closeTip(); return; }
             closeTip();
-            tip = E('div', { 'class': 'nftl-tip' }, anchor.getAttribute('title'));
+            tip = E('div', { 'class': 'nftl-tip' }, [ anchor.getAttribute('title') ]);
             tip.anchor = anchor;
             setHighlight(anchor.highlight, true);
             document.body.appendChild(tip);

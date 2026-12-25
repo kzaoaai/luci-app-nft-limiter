@@ -27,7 +27,7 @@ mkdir -p "$W/run"
 . "$W/engine.sh"
 NFT_FILE="$W/run/nft.nft"; FW4_BODY="$W/run/fw4.nft"; KEYS_FILE="$W/run/keys"
 SEED_FILE="$W/run/seeded"; UNRES_FILE="$W/run/unres"; TZOFF_FILE="$W/run/tzoff"
-TAGS_FILE="$W/run/tags"; HIST_DIR="$W/run/hist"
+TAGS_FILE="$W/run/tags"; HIST_DIR="$W/run/hist"; STATE_FILE="$W/run/state"
 # Work files go to /tmp by name in the engine; keep them out of the way.
 snapshot() { :; }; _snapshot_counters() { : > "$_carry_file"; }
 _tc_teardown() { :; }; _tc_apply() { return 0; }; _tc_prune() { :; }

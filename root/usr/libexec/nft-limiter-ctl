@@ -1,0 +1,21 @@
+#!/bin/sh
+# nft-limiter-ctl -- the service calls a page or a remote control makes, and
+# nothing else:
+#
+#   enabled | on | off | reapply      /etc/init.d/nft-limiter <verb>
+#
+# It is to replace the init script in the write group of the ACL
+# (luci-app-nft-limiter.json). Both are granted for now: a tool that logs in
+# to rpcd and calls the init script would lose the limiter's controls at the
+# upgrade. New callers use this one.
+#
+# rpcd runs a command with whatever environment the caller asks for, and
+# OpenWrt's shell library acts on some of those variables (IPKG_INSTROOT,
+# CONFIG_*): with them a login that may run only this file could run any
+# command. So nothing here reads a variable or a library before env -i.
+case "$#:$1" in
+    1:enabled|1:on|1:off|1:reapply)
+        exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /etc/init.d/nft-limiter "$1" ;;
+esac
+echo "nft-limiter-ctl: usage: enabled | on | off | reapply" >&2
+exit 2

@@ -10,9 +10,13 @@ commit messages; use `192.0.2.x` placeholders.
 - `root/usr/bin/nft-limiter` — the engine (busybox ash). `start` = one atomic nft
   transaction (`build_chain`); `stop`, `stats`, `snapshot`, `history`, `tcsync`.
 - `root/usr/libexec/nft-limiter-switch` — family switch command (status/on/off/hours) for a
-  limited rpcd login; ACL `root/usr/share/rpcd/acl.d/luci-app-nft-limiter-switch.json`.
+  limited rpcd login; ACL `root/usr/share/rpcd/acl.d/luci-app-nft-limiter-switch.json`. A
+  wrapper: the code is `root/usr/libexec/nft-limiter/switch.sh`, which no ACL may name
+  (Invariants, "rpcd lets the caller choose the environment").
+- `root/usr/libexec/nft-limiter-ctl` — `enabled|on|off|reapply` of the init script in a clean
+  environment. Granted beside the init script and used by nothing here yet (same invariant).
 - `root/usr/libexec/nft-limiter-read` — the one command the main ACL's `read` group may exec
-  (`chain`, `neigh`, `stats`, `history <preset>|<from> <to>`); the views call it instead of
+  (`chain`, `neigh`, `stats`, `history <preset>|<from> <to>`, `state`); the views call it instead of
   `nft`, `ip` and `nft-limiter`, because rpcd matches the path and ignores the arguments. A new
   read call in the JS needs a verb here (tests/read-switch/run.sh).
 - `root/etc/init.d/nft-limiter` (`on`/`off`/`reapply`, STOP=10 so stop runs at shutdown),
@@ -112,6 +116,17 @@ commit messages; use `192.0.2.x` placeholders.
   deleted, the flash copy kept), after which a shared and a per-device quota are seeded at
   their size. No billing-period quota is seeded in it: `_period_start` needs the `date -d` of
   GNU or busybox, which macOS lacks.
+- Bad-value test, no router: `dash tests/bad-values/run.sh`. Real `build_chain` runs with a
+  stub nft: a target or MAC nft refuses is left out and noted and the other rules load; a config
+  uci cannot parse, and a write that fails at each place, refuse the rebuild and leave the rules
+  files alone; leading zeros in the billing day and the months kept.
+- Quota-reset test, no router (python3 stands in for `date -d`, about 15 s):
+  `dash tests/quota-reset/run.sh`. Both clock changes, a period that began while the router was
+  off, a clock that is behind at boot, a quota whose kind changed, and the IPv6 half of a quota
+  per device.
+- Page test: `node tests/page-html/run.js [folder]` draws the Stats and Usage tables and the
+  status box from data whose every name is markup and fails when one reaches the page as HTML.
+  The rules grid and the Settings form are not in it.
 - **A test on the maintainer's routers is not a stock test unless busybox's tools are
   forced.** Those routers have gawk and GNU sed as `awk` and `sed`; a stock install has
   busybox's. Put `awk() { busybox awk "$@"; }` and `sed() { busybox sed "$@"; }` at the top
@@ -230,6 +245,30 @@ commit messages; use `192.0.2.x` placeholders.
   reload or reapply in flight and, at that moment, either an `nft-limiter start|add|del` from
   a shell or an `unresync` that rebuilds, which takes a rule with the `unreserved` target and
   a change of its lists.
+- **rpcd lets the caller choose the environment** of `file exec` (its `env` argument), and the
+  ACL sees only the path. `/lib/functions.sh` sources files through `$IPKG_INSTROOT`, so up to
+  v3.1.17 a login that could run nothing but `nft-limiter-switch` could run any command as root.
+  So a file an ACL lets a login run does nothing before `exec /usr/bin/env -i PATH=…`: no
+  library, no variable read, no command by name. The init script cannot be made safe that way
+  (`/etc/rc.common` is its interpreter and sources the library first), so it should not be
+  granted either. It still is, to the main ACL's write group (LuCI's admins), because a tool
+  that logs in to rpcd and calls it would lose the limiter's controls at the upgrade.
+  `nft-limiter-ctl` is for such callers; once they use it, point `INIT` in `nftctl.js` at it and
+  drop the init script's grant. A session keeps the rights it was given at login, so a new grant
+  reaches a page that is open at the upgrade only after a new login. That is why nothing the
+  page calls today needs a new one.
+- **A value nft would refuse is left out and named; a rebuild that cannot be written is refused.**
+  nft takes or refuses the whole transaction, so one mistyped target kept every later change out.
+  `_emit_device` drops targets that fail `_target_ok` and MACs that fail `_mac_ok`, and a rule
+  left with no target altogether: never emitted with an empty match, which would hit everyone.
+  `_collect_dev` skips the same values when it counts a rule's addresses, or a mistyped range
+  would sort a device's block after its subnet's terminal accept. A host name is left out too;
+  nft resolves one while the rules load, and up to v3.1.17 one typed into the config by hand
+  could work (LuCI never took it).
+  The other way round, `config_load` reads a file it cannot parse as one with no rules, and nft
+  takes an empty rules file, so `build_chain` stops at a failed `uci export` and unless both
+  files end in `}`. Either way `/var/run/nft-limiter.state` says so (`refused<TAB>why`,
+  `skipped<TAB>rule<TAB>value`) and the page shows it.
 - **cgi-exec answers 200 with an empty body when the command fails** (it drops the exit
   code), so `fs.exec_direct` output must be checked for content, never for null:
   `nftctl.probe()` returns null unless the output holds a chain.
@@ -322,6 +361,20 @@ commit messages; use `192.0.2.x` placeholders.
   snapshot); a quota that is partly used, which is still seeded from the last copy; and two
   rules with the same targets, which share a row key and so one list entry (the carry and the
   history already hold one number for both).
+- **When a quota is reset, and what it is seeded from.** `$HIST_DIR/period.start` holds the
+  billing day and the start of the period the quotas count (it is in the flash copy). A later
+  start is a new period, so a reset is not missed when the router is off over the first day. An
+  earlier one means a clock that is behind now or was ahead then: the file is marked `odd` and
+  the day of the month decides, as before v3.1.18, until the period it names comes. A start less
+  than half a day away is a time zone or clock change, and so is a day start within two hours of
+  the open day's: the open day keeps the start it has. The third column of `nft-limiter.keys` is what the
+  quota counts (`day`, `period`, either with `,each`). When it differs from the row's now, the
+  live use counted something else, so the seed comes from the history; an empty one (a build
+  before v3.1.18) is taken as unchanged.
+- **A quota per device is IPv4 only, and the row's IPv6 has one quota of its own** (since
+  v3.1.18; before it no quota held IPv6 there at all). `nftlim_q_<idx>` on such a row is of the
+  same size, used by the `dl6`/`ul6` rules alone and shared by its devices, since an address does
+  not say which device it is. A reader of the quotas must not take it for the row's quota.
 - **Every rebuild deletes every `nftlim_` set but the `nftlim_v6_*` ones**, in the same
   transaction, and declares them again: declaring a set that exists only adds elements, so
   before v3.1.11 a removed reservation stayed in `nftlim_res` and a per-device quota or
@@ -384,6 +437,41 @@ commit messages; use `192.0.2.x` placeholders.
 
 ## Current state
 
+- Unreleased (2026-12-25, to be v3.1.18): **a family-switch login could run any command as
+  root** (the invariant on the environment), **one bad value no longer stops every later change**
+  (the invariant on values nft refuses), and quota resets. Also in it: a leading zero in the
+  billing day (`08`) or in the months kept ended the snapshot; a clock change closed the day a
+  second time and reset the daily quotas with it; a billing-period quota missed its reset when
+  the router was off over the first day; a quota changed from per day to per period, or from
+  shared to per device, went on from the old one's use; IPv6 traffic counted in no quota on a
+  rule with a quota per device; `reapply` with procd holding no entry for the service loaded the
+  rules but registered no triggers, so later changes in LuCI were not applied; the Settings form
+  accepted IPv6 targets nft refuses and dropped a rule's saved MACs when one of its devices was
+  not known at the time; and names from DHCP, comments and targets were put into the page as HTML.
+  Reviewed by two readers; fixed from it: the order of a rule with a value left out, a clock that
+  was ahead, reversed IPv6 ranges, one IPv4 address with a quota of its own beside IPv6 targets,
+  and (found by the router run below) an IPv6 with a dotted quad in a non-`::` form
+  (`1:2:3:4:5:6:192.0.2.8`), which is valid per RFC but nft refuses: `_ip6_ok` now takes a dotted
+  quad only in a `::`-form, as nft does (LuCI's own target box already refused every dotted form).
+  Tested on a Mac (dash, macOS awk and sed): the eight suites and `tests/page-html`, `dash -n`,
+  `node --check`; v3.1.17 fails the new checks of `bad-values`, `quota-reset`, `read-switch`,
+  `old-flag` and `page-html`.
+  **Verified on a router (RouterAR, 25.12.6), read-only, nothing installed or loaded**, from a
+  scratch `/tmp` copy with its paths redirected and `nft -f`/`tc`/`ip`/`ubus`/`logger` stubbed
+  (the real `nft -c -f`, `nft list`, `uci`, busybox ash, and both the router's gawk/GNU tools and
+  busybox's forced): engine-input, bad-values, quota-full, quota-reset, read-switch and
+  FleetView's plugin-stub pass under both tool sets (read-switch's two ACL checks need python3,
+  which the router lacks; they pass on the Mac), and the lock-order and old-flag on-router suites
+  pass. On RouterAR's own limiter config the new engine writes a rules body byte-identical to
+  v3.1.17's (real `cmp`, both tool sets) and the real `nft -c` takes it; of 54 target forms the
+  engine and the real `nft -c` now agree on every one. The N093 hole was shown closed on the
+  router: through `ubus call file exec` the **old** switch wrapper, given a crafted `env`, ran the
+  caller's program as root (uid=0); the new wrapper and the read wrapper run it never. RouterAR's
+  live limiter (rules, config, staged uci, counters, flash copy, boot links, procd) was byte-for-byte
+  the same before and after.
+  **Not done:** a real rpcd login in a browser (only `ubus call file exec` as root was used), the
+  pages in a browser, a used-up household quota, a real power cut, and an actual install/upgrade
+  from v3.1.17 (its keys file has no third column and its history no `period.start`).
 - v3.1.17 (2026-12-24): **the usage history is also copied to flash when a quota is first used
   up** (NL-6), **and a new copy is synced before it replaces the last one** (the invariant on
   the three saves has the mechanism and what it leaves open). Until now the copy was written at

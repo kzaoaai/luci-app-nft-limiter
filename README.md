@@ -20,7 +20,7 @@ Fast, minimal-CPU per-device bandwidth control for OpenWrt using native **nftabl
 - **Block toggle** — drop a device's WAN traffic outright (both directions), optionally on its schedule
 - **IPv6 aware** — a single-IPv4 device with a known MAC is also matched on IPv6 (upload by MAC, download by its learned global addresses), sharing one limit across both families; IPv6 addresses and prefixes work as targets too
 - **Usage history** — tiered history kept on the router (≈11-minute detail for 7 days, hourly for 45 days, daily for 13 months; saved to flash daily, at shutdown and when a quota is first used up) with a range picker (today, yesterday, 7 days, this/last billing period, custom), per-rule trends, per-device breakdowns and per-uplink totals to compare with your ISP's counter
-- **Quotas** — per-rule data allowance per day or per billing period, then block or throttle; a quota-only rule (no block, no speeds) leaves the device under the global limit or a broader rule until its quota is used up; a rule covering several devices can give each device its own quota (quota per device)
+- **Quotas** — per-rule data allowance per day or per billing period, then block or throttle; a quota-only rule (no block, no speeds) leaves the device under the global limit or a broader rule until its quota is used up; a rule covering several devices can give each device its own quota (quota per device; the devices' IPv6 traffic then shares one further quota of the same size, since an IPv6 address does not say which device it is)
 - **Family switches** — give a rule a switch name and a limited login (e.g. an iOS Shortcut on someone's phone) can see its state, turn its block on or off and change its hours, and nothing else. See *Family switches* below.
 - **Time scheduling** — time-of-day and day-of-week windows, both per-rule and for the global default limit
 - **Live stats** — current speed per rule, totals that survive rule changes, dropped traffic, a tint on rules that are limiting right now, and a per-device breakdown for subnet/range/multi-device rules and for the global limit (top talkers)
@@ -81,7 +81,8 @@ config device
     option quota_action throttle       # block | throttle
     option quota_rate 1                # Mbit/s once used up (throttle)
     option quota_only 1                # no block or speeds: until used up, the next rule or the global limit applies
-    option quota_each 1                # several devices: each its own quota and throttle (IPv4)
+    option quota_each 1                # several devices: each its own quota and throttle
+                                       # (IPv4; their IPv6 shares one quota of the same size)
     option mac       aa:bb:cc:dd:ee:01 # optional; LuCI fills it on save. Enables IPv6 matching
                                        # (otherwise looked up in static DHCP, leases, neighbours)
 
@@ -115,7 +116,7 @@ config device
 Let someone without the router's login turn one rule's block on or off, or change its hours, e.g. from an iOS Shortcut.
 
 1. In the rule's Edit dialog, set **Switch Name** (e.g. `phone`).
-2. Create a login that may only run the switch command (the router asks for its password; nothing else is reachable with it):
+2. Create a login that may only run the switch command (the router asks for its password; nothing else is reachable with it from v3.1.18 on: in earlier versions such a login could run any command on the router, so upgrade before you hand one out, and log it out or restart rpcd after the upgrade):
 
 ```sh
 uci add rpcd login

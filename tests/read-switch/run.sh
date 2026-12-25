@@ -2,10 +2,11 @@
 # usage: dash tests/read-switch/run.sh
 #
 # NL-8: what the read-only wrapper (root/usr/libexec/nft-limiter-read) runs
-# and refuses. LV-10: the switch (root/usr/libexec/nft-limiter-switch) no
+# and refuses. LV-10: the switch (root/usr/libexec/nft-limiter/switch.sh) no
 # longer answers "blocking" for a rule that is not loaded, and reports a
-# limiter that is off or a reapply that failed. Both scripts are copied with
-# their absolute paths pointed at stubs in a scratch dir; nothing touches a
+# limiter that is off or a reapply that failed. N093: every file an ACL lets a
+# login run starts what it runs with an empty environment. The scripts are
+# copied with their absolute paths pointed at stubs in a scratch dir; nothing touches a
 # router. The config stub is tests/engine-input/functions.sh. Exit 0 when
 # every check holds.
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -48,6 +49,12 @@ accept "history 7d"         "nft-limiter history 7d" history 7d
 accept "history period"     "nft-limiter history period" history period
 accept "history lastperiod" "nft-limiter history lastperiod" history lastperiod
 accept "history custom"     "nft-limiter history 1765000000 1765086400" history 1765000000 1765086400
+printf 'refused\twhy\n' > "$W/said"
+sed "s|/var/run/nft-limiter.state|$W/said|g" "$W/read" > "$W/read.state"
+check "read: state prints what the last rebuild said" "$(printf 'refused\twhy')" "$(dash "$W/read.state" state)"
+rm -f "$W/said"; out=$(dash "$W/read.state" state); rc=$?
+check "read: state with nothing to say" "0:" "$rc:$out"
+refuse "state extra" state x
 refuse "no args"
 refuse "empty arg" ""
 refuse "nft flush ruleset" flush ruleset
@@ -83,6 +90,54 @@ a = json.load(open(sys.argv[1]))["luci-app-nft-limiter"]
 ex = sorted(p for p, v in a["read"]["file"].items() if "exec" in v)
 sys.exit(0 if ex == ["/usr/libexec/nft-limiter-read"] else 1)
 PY
+python3 - "$ROOT/usr/share/rpcd/acl.d" <<'PY' && ok "acl: only the wrappers and the init script can be run" || bad "acl: an exec grant names something else"
+import json, os, sys
+ex = set()
+for f in os.listdir(sys.argv[1]):
+    for g in json.load(open(os.path.join(sys.argv[1], f))).values():
+        for how in ("read", "write"):
+            ex |= {p for p, v in g.get(how, {}).get("file", {}).items() if "exec" in v}
+# the init script: until its last caller uses nft-limiter-ctl (see that file)
+sys.exit(0 if ex == {"/etc/init.d/nft-limiter"} | {"/usr/libexec/nft-limiter-" + n for n in ("read", "ctl", "switch")} else 1)
+PY
+
+# ------------------------------------------------- the environment (N093)
+# Each wrapper, with the caller's variables set: what it starts must see none
+# of them, and only the PATH the wrapper gives it.
+cat > "$S/showenv" <<EOS
+#!/bin/sh
+echo "args: \$*" >> "$W/calls"
+/usr/bin/env >> "$W/env"
+EOS
+chmod 755 "$S/showenv"
+cp "$S/showenv" "$W/showenv.sh"
+sed "s|/etc/init.d/nft-limiter|$S/showenv|g" "$ROOT/usr/libexec/nft-limiter-ctl" > "$W/ctl"
+sed "s|/usr/libexec/nft-limiter/switch.sh|$W/showenv.sh|g" "$ROOT/usr/libexec/nft-limiter-switch" > "$W/switchw"
+sed "s|$S/nft-limiter|$S/showenv|g; s|$S/nft|$S/showenv|g; s|$S/ip|$S/showenv|g" "$W/read" > "$W/readw"
+clean() { # name script args...
+    n=$1; shift; : > "$W/env"; : > "$W/calls"
+    env IPKG_INSTROOT=/ CONFIG_SECTIONS='a b;echo hole;x' CONFIG_a_TYPE=device CONFIG_APPEND=1 \
+        ENV=/nonexistent CLEAN= EVIL=1 dash "$@" >/dev/null 2>&1
+    check "env: $n ran" 1 "$(wc -l < "$W/calls" | tr -d ' ')"
+    # What sh itself sets (PWD, SHLVL, _) is not the caller's.
+    check "env: $n passes nothing on" "PATH=/usr/sbin:/usr/bin:/sbin:/bin" \
+        "$(grep -vE '^(PWD|OLDPWD|SHLVL|_|__CF[A-Z_]*)=' "$W/env")"
+}
+clean "switch" "$W/switchw" status kid
+check "env: the switch gets its arguments" "args: status kid" "$(cat "$W/calls")"
+for v in enabled on off reapply; do clean "ctl $v" "$W/ctl" "$v"; done
+for v in chain neigh stats; do clean "read $v" "$W/readw" "$v"; done
+clean "read history" "$W/readw" history today
+clean "read history custom" "$W/readw" history 1 2
+for v in "" start stop restart disable "on${NL}off" "enabled "; do
+    : > "$W/calls"; dash "$W/ctl" "$v" >/dev/null 2>&1
+    check "ctl: '$v' refused" "2:" "$?:$(cat "$W/calls")"
+done
+dash "$W/ctl" on off >/dev/null 2>&1; check "ctl: two verbs refused" "2:" "$?:$(cat "$W/calls")"
+for f in nft-limiter-ctl nft-limiter-switch; do
+    [ -x "$ROOT/usr/libexec/$f" ] && ok "$f: executable in the tree" || bad "$f: file mode"
+    check "$f: reads no library" 0 "$(grep -cE '^[[:space:]]*(\.|source) ' "$ROOT/usr/libexec/$f")"
+done
 
 # ----------------------------------------------------------------- switch
 export CFG=$W/cfg LOG=$W/log STATE=$W/state UCI_CHANGES=$W/changes
@@ -103,7 +158,7 @@ EOS
 chmod 755 "$W/bin/initd" "$W/bin/nft"
 sed -e "s|^\. /lib/functions.sh|. $W/functions.sh|" \
     -e "s|/etc/init.d/nft-limiter|$W/bin/initd|g" \
-    -e "s|/var/lock/|$W/|g" "$ROOT/usr/libexec/nft-limiter-switch" > "$W/switch"
+    -e "s|/var/lock/|$W/|g" "$ROOT/usr/libexec/nft-limiter/switch.sh" > "$W/switch"
 chmod 755 "$W/switch"
 today=$(date +%u); other=$(( today % 7 + 1 ))
 reset() {
@@ -181,7 +236,7 @@ has "switch: staged changes still refuse (text)" "unsaved changes" "$out"
 check "switch: ... and nothing was committed" 0 "$(grep -c '^commit' "$LOG")"
 sw frobnicate kid; check "switch: unknown command refused" 1 $rc
 sw on "kid;x"; has "switch: odd name refused" "unknown switch" "$out"
-grep -q '8>&-' "$ROOT/usr/libexec/nft-limiter-switch" && ok "switch: reapply still runs with fd 8 closed" || bad "switch: 8>&- gone"
-grep -q 'flock -x 8' "$ROOT/usr/libexec/nft-limiter-switch" && ok "switch: flock on fd 8 kept" || bad "switch: flock gone"
+grep -q '8>&-' "$ROOT/usr/libexec/nft-limiter/switch.sh" && ok "switch: reapply still runs with fd 8 closed" || bad "switch: 8>&- gone"
+grep -q 'flock -x 8' "$ROOT/usr/libexec/nft-limiter/switch.sh" && ok "switch: flock on fd 8 kept" || bad "switch: flock gone"
 
 [ "$fails" = 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }

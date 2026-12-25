@@ -12,15 +12,24 @@
 #   stats                        nft-limiter stats
 #   history today|yesterday|7d|period|lastperiod
 #   history <from> <to>          epoch seconds, digits only
+#   state                        /var/run/nft-limiter.state, what the last
+#                                rebuild refused or left out (none: no file)
 #
 # Anything else prints a usage line to stderr and exits 2. A case pattern
 # matches the whole value, newlines included, so a value with a line break
 # is refused rather than checked line by line. The fixed table and chain names
 # are those of the engine (NFT_TABLE, NFT_CHAIN). Keep this list and the calls
 # in nftctl.js and nftlimiter/app.js together.
+#
+# rpcd runs a command with whatever environment the caller asks for, so each
+# one is started through env -i ($CLEAN is set here, never taken from outside,
+# and split by the shell's own IFS).
+
+unset IFS
+CLEAN="/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin"
 
 _refuse() {
-    echo "nft-limiter-read: usage: chain | neigh | stats | history <range>" >&2
+    echo "nft-limiter-read: usage: chain | neigh | stats | history <range> | state" >&2
     exit 2
 }
 
@@ -34,20 +43,24 @@ _epoch() {
 case "$1" in
     chain)
         [ $# -eq 1 ] || _refuse
-        exec /usr/sbin/nft -j list chain inet fw4 custom_qos_enforce ;;
+        exec $CLEAN /usr/sbin/nft -j list chain inet fw4 custom_qos_enforce ;;
     neigh)
         [ $# -eq 1 ] || _refuse
-        exec /sbin/ip -j neigh show ;;
+        exec $CLEAN /sbin/ip -j neigh show ;;
     stats)
         [ $# -eq 1 ] || _refuse
-        exec /usr/bin/nft-limiter stats ;;
+        exec $CLEAN /usr/bin/nft-limiter stats ;;
+    state)
+        [ $# -eq 1 ] || _refuse
+        [ -f /var/run/nft-limiter.state ] || exit 0
+        exec $CLEAN /bin/cat /var/run/nft-limiter.state ;;
     history)
         case "$#:$2" in
             2:today|2:yesterday|2:7d|2:period|2:lastperiod)
-                exec /usr/bin/nft-limiter history "$2" ;;
+                exec $CLEAN /usr/bin/nft-limiter history "$2" ;;
             3:*)
                 _epoch "$2" && _epoch "$3" || _refuse
-                exec /usr/bin/nft-limiter history "$2" "$3" ;;
+                exec $CLEAN /usr/bin/nft-limiter history "$2" "$3" ;;
         esac
         _refuse ;;
 esac

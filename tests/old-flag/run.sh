@@ -103,10 +103,18 @@ cat > "$W/bin/nft-limiter" <<'EOF'
 echo "engine $*" >> "$W/calls"
 [ -L "$W/etc/rc.d/S99nft-limiter" ] && l=on || l=off
 echo "engine-at $* with the link $l" >> "$W/calls"
+[ ! -e "$W/engine-fails" ]
 EOF
 cat > "$W/bin/logger" <<'EOF'
 #!/bin/sh
 echo "logger $*" >> "$W/calls"
+EOF
+# ubus: only procd's list of the service, as the file ubus.says holds it; with
+# none there (every case but its own) it fails, as with no ubus at all.
+cat > "$W/bin/ubus" <<'EOF'
+#!/bin/sh
+[ "$1 $2 $3 $4" = 'call service list {"name":"nft-limiter"}' ] || echo "BAD ubus $*" >> "$W/calls"
+cat "$W/ubus.says" 2>/dev/null
 EOF
 # uci: "-q get|delete <config file>.@nft-limiter[0].enabled" and nothing else.
 # The option is the one in the first section of type nft-limiter. One with an
@@ -199,6 +207,25 @@ t "no option, on, boot"       - on  rcd  boot    on  "start" ""
 check "no option, on, boot: both triggers registered" \
     "[config.change] [nft-limiter] [$W/bin/initd] [reload] [config.change] [dhcp] [/usr/bin/nft-limiter] [unresync]" "$(said trigger)"
 check "no option: one read of the config, by its path" "-q get $CONF.@nft-limiter[0].enabled" "$(said uci)"
+
+# reapply registers the triggers when procd says it has no entry for the
+# service (stopped in System > Startup and still enabled, N049), and only then.
+n_reg() { grep -c '^trigger' "$W/calls"; }
+reg() { # name, what ubus prints, triggers wanted
+	printf '%s' "$2" > "$W/ubus.says"
+	conf -; link on; : > "$W/calls"; go init reapply
+	check "reapply, $1: one rebuild, $3 triggers" "start|$3|0|0" "$(said engine)|$(n_reg)|$rc|$(grep -c '^BAD' "$W/calls")"
+	: > "$W/engine-fails"; : > "$W/calls"; go init reapply
+	check "reapply, $1: a refused rebuild is told on" "start|1" "$(said engine)|$rc"
+	rm -f "$W/engine-fails"
+}
+reg "no entry in procd" "$(printf '{\n\t\n}')" 2
+reg "an entry in procd" "$(printf '{\n\t"nft-limiter": {\n\t\t\n\t}\n}')" 0
+reg "ubus says nothing" "" 0
+printf '{\n\t\n}' > "$W/ubus.says"
+conf -; link off; : > "$W/calls"; go init reapply
+check "reapply, no entry, disabled: nothing" "|0" "$(said engine)|$(n_reg)"
+rm -f "$W/ubus.says"
 
 # Old option 0 with the service enabled: what a v3.1.4 install was until its
 # owner turned the limiter on. No path may load the rules.
